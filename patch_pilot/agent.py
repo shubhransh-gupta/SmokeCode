@@ -44,7 +44,10 @@ class PatchPilotAgent:
 
     def _collect_repo_files(self) -> List[str]:
         """Lists files in the repository excluding common ignore paths."""
-        ignored = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build"}
+        ignored = {
+            ".git", ".venv", "venv", "node_modules", "__pycache__", 
+            "dist", "build", ".build", "DerivedData", ".swiftpm", "Pods", "Carthage"
+        }
         files = []
         for root, dirs, filenames in os.walk(self.repo_dir):
             dirs[:] = [d for d in dirs if d not in ignored]

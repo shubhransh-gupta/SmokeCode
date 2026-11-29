@@ -34,6 +34,27 @@ class TestRunner:
         if self.custom_cmd:
             return self.custom_cmd
 
+        # Swift / SPM
+        if (self.repo_dir / "Package.swift").is_file():
+            return "swift test"
+
+        # Fastlane
+        if (self.repo_dir / "fastlane" / "Fastfile").is_file() or (self.repo_dir / "Fastfile").is_file():
+            if (self.repo_dir / "Gemfile").is_file():
+                return "bundle exec fastlane test"
+            return "fastlane test"
+
+        # Xcode workspace / project
+        workspaces = sorted(self.repo_dir.glob("*.xcworkspace"))
+        if workspaces:
+            scheme = workspaces[0].stem
+            return f"xcodebuild test -workspace {workspaces[0].name} -scheme {scheme} -destination 'generic/platform=iOS Simulator'"
+
+        projects = sorted(self.repo_dir.glob("*.xcodeproj"))
+        if projects:
+            scheme = projects[0].stem
+            return f"xcodebuild test -project {projects[0].name} -scheme {scheme} -destination 'generic/platform=iOS Simulator'"
+
         # Python
         if (self.repo_dir / "pytest.ini").is_file() or (self.repo_dir / "pyproject.toml").is_file() or (self.repo_dir / "tests").is_dir():
             return "pytest"

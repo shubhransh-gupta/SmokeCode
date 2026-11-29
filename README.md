@@ -31,7 +31,7 @@ Patch Pilot works with all major AI providers or entirely local setups:
 ## 🌟 Key Capabilities
 
 - **Multi-Model Intelligence**: Fix code using Claude 3.5 Sonnet, GPT-4o, Gemini 2.5, DeepSeek-Coder, or local Ollama.
-- **Automatic Test Runner Detection**: Supports `pytest`, `unittest`, `npm test`, `cargo test`, and `go test` with zero configuration.
+- **Automatic Test Runner Detection**: Supports `swift test` (SPM), `xcodebuild` (iOS/macOS), `fastlane test`, `pytest`, `unittest`, `npm test`, `cargo test`, and `go test` with zero configuration.
 - **Iterative Self-Healing Loop**: If a patch fails the test suite, Patch Pilot captures the exact error tracebacks and re-prompts the model to refine the fix.
 - **Git Branch & Commit Automation**: Automatically isolates changes in a dedicated Git feature branch and writes conventional commit messages upon test verification.
 
