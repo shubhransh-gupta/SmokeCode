@@ -2,7 +2,7 @@
 Patch Pilot - Autonomous Test-Driven Code Healing & Bug Patching Agent powered by Google Gemini.
 """
 
-__version__ = "0.1.0"
+__version__ = "1.1.0"
 __author__ = "Shubhransh Gupta"
 
 from .agent import PatchPilotAgent

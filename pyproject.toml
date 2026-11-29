@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "patch-pilot-ai"
-version = "0.1.0"
+version = "1.1.0"
 description = "Autonomous code healing and bug patching agent powered by Google Gemini."
 readme = "README.md"
 authors = [{ name = "Shubhransh Gupta" }]
