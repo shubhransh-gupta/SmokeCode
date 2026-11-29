@@ -172,6 +172,12 @@ patch-pilot/
 └── pyproject.toml     # Packaging and entry points
 ```
 
+## 🌟 Support Open Source & Community Recognition
+
+If **Patch Pilot** helped you heal broken tests or saved your team debugging time:
+- ⭐ **Star this repository** to help other developers find it.
+- 🚀 **[Nominate the author for the GitHub Stars Program](https://stars.github.com/nominate)** — your nomination takes 60 seconds and directly powers ongoing open-source tooling.
+
 ## 📄 License
 
 MIT License. Copyright (c) 2026 Shubhransh Gupta.
