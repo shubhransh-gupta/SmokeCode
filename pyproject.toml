@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "smoke-code-ai"
-version = "2.0.0"
+version = "2.1.0"
 description = "Smoke Code — AI Code Reviewer, Blast-Radius Analyzer, and Autonomous Self-Healing Agent."
 readme = "README.md"
 authors = [{ name = "Shubhransh Gupta" }]

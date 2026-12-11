@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge" alt="License: MIT" /></a>
-  <a href="https://github.com/shubhransh-gupta/patch-pilot"><img src="https://img.shields.io/badge/CLI-smoke--code-00f5d4?style=for-the-badge" alt="Smoke Code CLI" /></a>
+  <a href="https://github.com/shubhransh-gupta/SmokeCode"><img src="https://img.shields.io/badge/CLI-smoke--code-00f5d4?style=for-the-badge" alt="Smoke Code CLI" /></a>
 </p>
 
 ---
@@ -35,6 +35,11 @@ CodeRabbit stops at **comments**. **Smoke Code** reviews your PRs with the same 
 | **Verified Auto-Fix (`smoke-code review --fix` / `heal`)** | ❌ | ✅ |
 | **Runnable Unit Test Generation & Execution (`smoke-code test-gen`)** | ❌ | ✅ |
 | **100% BYOK & Local Ollama Support (Open Source)** | ❌ | ✅ |
+| **Repo-Wide Symbol RAG (External Definitions)** | ✅ | ✅ |
+| **Map-Reduce Large PR Chunking** | ✅ | ✅ |
+| **Polyglot Linter Hub (`ruff`, `bandit`, `eslint`, `semgrep`)** | ✅ | ✅ |
+| **Linked Issue Spec Verification & Coverage Gate** | Partial | ✅ |
+| **GitHub App Webhook Server & Built-in IDE MCP Server** | Partial | ✅ |
 
 ---
 
@@ -118,7 +123,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: shubhransh-gupta/patch-pilot@v2
+      - uses: shubhransh-gupta/SmokeCode@v2
         with:
           mode: 'pr'
           api-key: ${{ secrets.GEMINI_API_KEY }}

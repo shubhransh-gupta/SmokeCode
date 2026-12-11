@@ -1,21 +1,26 @@
 """
 Core AI Code Review Engine for Smoke Code.
 Provides CodeRabbit-parity PR walkthroughs, Mermaid diagrams, inline committable suggestions,
-and superior multi-perspective deep review + blast-radius + line-verification guardrails.
+map-reduce large PR chunking, symbol-RAG context, polyglot linter integration,
+linked issue spec verification, coverage gate, and multi-perspective deep review.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .config import SmokeConfig
+from .coverage_gate import CoverageGate, CoverageReport
 from .diff_parser import DiffFile, parse_unified_diff
 from .impact import ImpactAnalyzer, ImpactReport
+from .indexer import SymbolIndex
+from .issue_checker import IssueSpecChecker, IssueSpecResult
+from .linters import LinterHub
 from .llm import UnifiedLLM
 from .smokecode_config import LearningsStore, SmokeCodeRepoConfig
-from .static_analyzer import StaticAnalyzer, StaticFinding
+from .static_analyzer import StaticAnalyzer
 
 
 SUMMARY_MARKER = "<!-- smoke-code-summary -->"
@@ -74,6 +79,8 @@ class ReviewReport:
     sequence_diagram: str = ""
     findings: List[ReviewFinding] = field(default_factory=list)
     blast_radius: Optional[ImpactReport] = None
+    issue_specs: List[IssueSpecResult] = field(default_factory=list)
+    coverage: Optional[CoverageReport] = None
     poem: str = ""
     stats: Dict[str, Any] = field(default_factory=dict)
 
@@ -118,6 +125,13 @@ class ReviewReport:
                 "",
             ])
 
+        if self.issue_specs:
+            lines.extend([
+                "### 🎯 Linked Issue Spec Verification",
+                *[spec.to_markdown() for spec in self.issue_specs],
+                "",
+            ])
+
         if self.blast_radius is not None:
             lines.extend([
                 "### 💥 Blast Radius & Cross-File Impact",
@@ -125,12 +139,21 @@ class ReviewReport:
                 "",
             ])
 
+        if self.coverage is not None and self.coverage.available:
+            cov_md = self.coverage.to_markdown()
+            if cov_md:
+                lines.extend([
+                    "### 📊 Test Coverage Gate",
+                    cov_md,
+                    "",
+                ])
+
         if self.findings:
             lines.extend([
                 f"### 🔍 Key Findings ({len(self.findings)})",
                 "",
             ])
-            for f in self.findings[:25]:
+            for f in self.findings[:30]:
                 badge = SEVERITY_BADGES.get(f.severity, "🟡 **SUGGESTION**")
                 lines.append(f"- {badge} `{f.file}:{f.line}` — **{f.title}**: {f.body}")
             lines.append("")
@@ -154,13 +177,15 @@ class ReviewReport:
 
         lines.extend([
             "---",
-            "*Commands: `/smoke review` · `/smoke fix` (auto-fix & verify tests) · `/smoke test` (generate unit tests) · `/smoke explain`*",
+            "*Commands: `/smoke review` · `/smoke fix` (auto-fix & verify tests) · `/smoke test` (generate unit tests) · `/smoke explain` · `/smoke learn <rule>`*",
         ])
         return "\n".join(lines)
 
 
 class CodeReviewer:
-    """Orchestrates static checks, blast-radius analysis, and LLM-powered PR review."""
+    """Orchestrates static checks, linters, symbol-RAG, blast-radius, and map-reduce LLM review."""
+
+    CHUNK_SIZE = 6
 
     def __init__(
         self,
@@ -179,7 +204,9 @@ class CodeReviewer:
             timeout=config.timeout_per_run * 2,
         )
         self.static_analyzer = StaticAnalyzer()
+        self.linter_hub = LinterHub(self.repo_dir)
         self.impact_analyzer = ImpactAnalyzer(self.repo_dir)
+        self.symbol_index = SymbolIndex(self.repo_dir)
         self.learnings = LearningsStore(self.repo_dir)
 
     def review_diff(
@@ -189,8 +216,10 @@ class CodeReviewer:
         pr_body: str = "",
         existing_comments: Optional[List[Dict[str, Any]]] = None,
         deep: Optional[bool] = None,
+        linked_issues: Optional[List[Dict[str, Any]]] = None,
+        coverage_threshold: float = 70.0,
     ) -> ReviewReport:
-        """Review a unified diff and return a structured ReviewReport."""
+        """Review a unified diff (with map-reduce chunking for large PRs) and return ReviewReport."""
         all_files = parse_unified_diff(diff_text)
         diff_files = [df for df in all_files if self.repo_config.should_review_file(df.path)]
 
@@ -230,13 +259,15 @@ class CodeReviewer:
                         )
                     )
 
-        # 2. Blast radius analysis (superior feature)
+        # 2. Polyglot external linters / SAST tools (ruff, bandit, eslint, semgrep)
+        linter_findings = self.linter_hub.run_on_diff(diff_files)
+
+        # 3. Blast radius & Symbol-RAG context
         blast_report: Optional[ImpactReport] = None
         if self.repo_config.reviews.blast_radius:
             blast_report = self.impact_analyzer.analyze(diff_files)
 
-        # 3. Primary LLM review pass
-        numbered_diffs = "\n\n".join(df.format_numbered_diff(max_lines=220) for df in diff_files[:15])
+        symbol_rag_ctx = self.symbol_index.resolve_diff_context(diff_files)
         custom_rules = self._gather_custom_instructions([df.path for df in diff_files])
         profile_note = (
             "Be thorough and flag bugs, edge cases, security risks, performance issues, and maintainability improvements."
@@ -244,29 +275,44 @@ class CodeReviewer:
             else "Focus only on high-impact bugs, security issues, and clear regressions. Skip minor style nitpicks."
         )
 
-        primary_data = self._run_primary_llm_review(
-            numbered_diffs=numbered_diffs,
-            pr_title=pr_title,
-            pr_body=pr_body,
-            custom_rules=custom_rules,
-            profile_note=profile_note,
-            static_findings=static_findings,
-            blast_report=blast_report,
-        )
+        # 4. Primary LLM review (single pass or map-reduce for large PRs)
+        if len(diff_files) <= 8:
+            numbered_diffs = "\n\n".join(df.format_numbered_diff(max_lines=220) for df in diff_files)
+            primary_data = self._run_primary_llm_review(
+                numbered_diffs=numbered_diffs,
+                pr_title=pr_title,
+                pr_body=pr_body,
+                custom_rules=custom_rules,
+                profile_note=profile_note,
+                static_findings=static_findings + linter_findings,
+                blast_report=blast_report,
+                symbol_rag_ctx=symbol_rag_ctx,
+            )
+            llm_findings = self._parse_findings(primary_data.get("findings", []), source="llm")
+        else:
+            primary_data, llm_findings = self._run_map_reduce_review(
+                diff_files=diff_files,
+                pr_title=pr_title,
+                pr_body=pr_body,
+                custom_rules=custom_rules,
+                profile_note=profile_note,
+                static_findings=static_findings + linter_findings,
+                blast_report=blast_report,
+                symbol_rag_ctx=symbol_rag_ctx,
+            )
 
-        llm_findings = self._parse_findings(primary_data.get("findings", []), source="llm")
-
-        # 4. Deep multi-perspective passes (if requested)
+        # 5. Deep multi-perspective passes (if requested)
         use_deep = self.config.deep_review if deep is None else deep
         if use_deep:
+            deep_diff = "\n\n".join(df.format_numbered_diff(max_lines=140) for df in diff_files[:12])
             sec_findings = self._run_specialist_pass(
-                numbered_diffs,
+                deep_diff,
                 role="Security & Concurrency Auditor",
                 focus="injection, auth/authz flaws, race conditions, resource leaks, unsafe deserialization, SSRF/XSS",
                 source="deep-security",
             )
             perf_findings = self._run_specialist_pass(
-                numbered_diffs,
+                deep_diff,
                 role="Performance & Edge-Case Hunter",
                 focus="N+1 queries, O(n^2) loops, unbounded memory growth, null/empty inputs, off-by-one errors",
                 source="deep-perf",
@@ -274,11 +320,21 @@ class CodeReviewer:
             llm_findings.extend(sec_findings)
             llm_findings.extend(perf_findings)
 
-        # 5. Merge, verify lines against diff, and deduplicate
+        # 6. Merge, verify lines against diff, and deduplicate
         merged = self._verify_and_dedup(
-            findings=static_findings + llm_findings,
+            findings=static_findings + linter_findings + llm_findings,
             diff_map=diff_map,
             existing_comments=existing_comments or [],
+        )
+
+        # 7. Linked Issue Spec Verification & Coverage Gate
+        issue_specs: List[IssueSpecResult] = []
+        if linked_issues:
+            diff_overview = "\n".join(f"- {df.path} ({df.status}, +{df.additions}/-{df.deletions})" for df in diff_files)
+            issue_specs = IssueSpecChecker(self.llm).check(linked_issues, diff_overview)
+
+        coverage_report = CoverageGate(self.repo_dir, threshold=coverage_threshold).evaluate(
+            [df.path for df in diff_files if df.status != "deleted"]
         )
 
         # Build walkthrough
@@ -305,6 +361,8 @@ class CodeReviewer:
             sequence_diagram=seq_diag,
             findings=merged,
             blast_radius=blast_report,
+            issue_specs=issue_specs,
+            coverage=coverage_report,
             poem=poem,
             stats={
                 "files_reviewed": len(diff_files),
@@ -312,6 +370,59 @@ class CodeReviewer:
                 "deletions": total_del,
             },
         )
+
+    def _run_map_reduce_review(
+        self,
+        diff_files: List[DiffFile],
+        pr_title: str,
+        pr_body: str,
+        custom_rules: str,
+        profile_note: str,
+        static_findings: List[ReviewFinding],
+        blast_report: Optional[ImpactReport],
+        symbol_rag_ctx: str,
+    ) -> Tuple[Dict[str, Any], List[ReviewFinding]]:
+        """Chunk large PRs (>8 files) and review chunks in parallel, then synthesize."""
+        chunks = [diff_files[i:i + self.CHUNK_SIZE] for i in range(0, len(diff_files), self.CHUNK_SIZE)]
+
+        def review_chunk(chunk: List[DiffFile]) -> Dict[str, Any]:
+            numbered = "\n\n".join(df.format_numbered_diff(max_lines=180) for df in chunk)
+            return self._run_primary_llm_review(
+                numbered_diffs=numbered,
+                pr_title=pr_title,
+                pr_body=pr_body,
+                custom_rules=custom_rules,
+                profile_note=profile_note,
+                static_findings=[f for f in static_findings if f.file in {c.path for c in chunk}],
+                blast_report=blast_report,
+                symbol_rag_ctx=symbol_rag_ctx,
+            )
+
+        with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as pool:
+            chunk_results = list(pool.map(review_chunk, chunks))
+
+        all_walkthrough = []
+        all_findings: List[ReviewFinding] = []
+        summaries: List[str] = []
+        diag = ""
+        poem = ""
+        for cr in chunk_results:
+            if cr.get("summary"):
+                summaries.append(str(cr["summary"]))
+            if not diag and cr.get("sequence_diagram"):
+                diag = str(cr["sequence_diagram"])
+            if not poem and cr.get("poem"):
+                poem = str(cr["poem"])
+            all_walkthrough.extend(cr.get("walkthrough") or [])
+            all_findings.extend(self._parse_findings(cr.get("findings", []), source="llm"))
+
+        combined_summary = " ".join(summaries[:4]) if summaries else f"Reviewed {len(diff_files)} files across {len(chunks)} chunks."
+        return {
+            "summary": combined_summary,
+            "walkthrough": all_walkthrough,
+            "sequence_diagram": diag,
+            "poem": poem,
+        }, all_findings
 
     def _gather_custom_instructions(self, file_paths: List[str]) -> str:
         rules: List[str] = []
@@ -331,6 +442,7 @@ class CodeReviewer:
         profile_note: str,
         static_findings: List[ReviewFinding],
         blast_report: Optional[ImpactReport],
+        symbol_rag_ctx: str = "",
     ) -> Dict[str, Any]:
         static_ctx = "\n".join(
             f"- {f.file}:{f.line} [{f.severity}] {f.title}" for f in static_findings
@@ -349,7 +461,10 @@ Language: {self.repo_config.language}
 Custom Path Instructions & Team Learnings:
 {custom_rules or 'None'}
 
-Already-detected Static Findings (do not duplicate these):
+External Referenced Symbols in Repo (Symbol RAG):
+{symbol_rag_ctx or 'None'}
+
+Already-detected Static & Linter Findings (do not duplicate these):
 {static_ctx}
 
 Cross-File Blast Radius:
@@ -472,7 +587,6 @@ Return ONLY a JSON object:
         seen: Set[Tuple[str, int, str]] = set()
         verified: List[ReviewFinding] = []
 
-        # Order by severity priority
         sev_rank = {"critical": 0, "warning": 1, "suggestion": 2, "nitpick": 3}
         sorted_findings = sorted(findings, key=lambda f: (sev_rank.get(f.severity, 9), -f.confidence))
 

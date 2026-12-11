@@ -24,8 +24,11 @@ from .agent import SmokeCodeAgent
 from .config import SmokeConfig
 from .git_ops import GitRepo
 from .github_client import GitHubPRClient, parse_smoke_command
+from .issue_checker import extract_linked_issue_numbers
+from .mcp_server import run_mcp_stdio
 from .reviewer import CodeReviewer
 from .runner import TestRunner
+from .server import run_webhook_server
 from .smokecode_config import DEFAULT_SMOKECODE_YAML, LearningsStore, SmokeCodeRepoConfig
 from .test_gen import AutoTestGenerator
 
@@ -39,7 +42,7 @@ BANNER = """[bold cyan]
 [/bold cyan][dim]🥷💨 Smoke Code — AI PR Reviewer, Blast-Radius Analyzer & Self-Healing Agent[/dim]
 """
 
-KNOWN_SUBCOMMANDS = {"review", "pr", "heal", "test-gen", "init"}
+KNOWN_SUBCOMMANDS = {"review", "pr", "heal", "test-gen", "init", "serve", "mcp"}
 
 
 def _build_config(args) -> SmokeConfig:
@@ -221,10 +224,22 @@ def cmd_pr(args) -> None:
 
     repo_cfg = SmokeCodeRepoConfig.load(cfg.target_repo_dir)
 
-    # Check if triggered by an interactive /smoke command
+    # Check if triggered by an interactive /smoke command (issue_comment or inline pull_request_review_comment)
     parsed_cmd = parse_smoke_command(comment_body)
     if parsed_cmd:
         cmd_name, cmd_arg = parsed_cmd
+        # If this is an inline review thread comment, reply directly in the thread
+        if event_path and Path(event_path).is_file():
+            ev_data = json.loads(Path(event_path).read_text(encoding="utf-8"))
+            if "comment" in ev_data and ev_data["comment"].get("diff_hunk") and ev_data["comment"].get("id"):
+                cid = int(ev_data["comment"]["id"])
+                reviewer = CodeReviewer(config=cfg, repo_config=repo_cfg)
+                ans = reviewer.llm.generate(
+                    f"Reply concisely to `/smoke {cmd_name} {cmd_arg}` on {ev_data['comment'].get('path')}:{ev_data['comment'].get('line')}:\n"
+                    f"{ev_data['comment'].get('diff_hunk')}"
+                )
+                gh.reply_to_review_comment(repo_slug, pr_number, cid, f"🥷💨 {ans}")
+                return
         if cmd_name == "learn" and cmd_arg:
             LearningsStore(cfg.target_repo_dir).add(cmd_arg, source=f"PR #{pr_number}")
             gh.post_issue_comment(repo_slug, pr_number, f"🥷💨 **Smoke Code learned:** `{cmd_arg}`")
@@ -262,6 +277,13 @@ def cmd_pr(args) -> None:
 
     diff_text = gh.get_pr_diff(repo_slug, pr_number)
     existing = gh.list_review_comments(repo_slug, pr_number)
+    linked_nums = extract_linked_issue_numbers(f"{pr_title}\n{pr_body}")
+    linked_issues = []
+    for num in linked_nums[:3]:
+        try:
+            linked_issues.append(gh.get_issue(repo_slug, num))
+        except Exception:
+            pass
 
     reviewer = CodeReviewer(config=cfg, repo_config=repo_cfg)
     report = reviewer.review_diff(
@@ -270,11 +292,21 @@ def cmd_pr(args) -> None:
         pr_body=pr_body,
         existing_comments=existing,
         deep=args.deep,
+        linked_issues=linked_issues,
     )
 
     gh.upsert_summary_comment(repo_slug, pr_number, report.to_markdown())
     if head_sha and report.findings:
         gh.post_inline_review(repo_slug, pr_number, head_sha, report.findings)
+    if head_sha:
+        crit_count = sum(1 for f in report.findings if f.severity == "critical")
+        gh.create_check_run(
+            repo_slug,
+            head_sha,
+            conclusion="action_required" if crit_count > 0 else "success",
+            title=f"Smoke Code: {len(report.findings)} finding(s) ({crit_count} critical)",
+            summary=report.to_markdown(),
+        )
 
     console.print(f"[bold green]Posted Smoke Code review to {repo_slug}#{pr_number} ({len(report.findings)} inline findings).[/bold green]")
 
@@ -331,8 +363,19 @@ def main() -> None:
     p_init.add_argument("--repo", "-r", type=str, default=".", help="Path to repo")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing .smokecode.yaml")
 
+    # serve
+    p_serve = sub.add_parser("serve", help="Run GitHub App / Webhook HTTP server")
+    _add_common_flags(p_serve)
+    p_serve.add_argument("--host", type=str, default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
+    p_serve.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080)")
+    p_serve.add_argument("--secret", type=str, default=None, help="GitHub webhook secret")
+
+    # mcp
+    p_mcp = sub.add_parser("mcp", help="Run Smoke Code as a stdio MCP server for IDEs")
+    p_mcp.add_argument("--repo", "-r", type=str, default=".", help="Default repository path")
+
     args = parser.parse_args(argv)
-    if not getattr(args, "json", False) and not getattr(args, "markdown", False):
+    if args.command != "mcp" and not getattr(args, "json", False) and not getattr(args, "markdown", False):
         console.print(BANNER)
 
     if args.command == "review":
@@ -345,6 +388,11 @@ def main() -> None:
         cmd_test_gen(args)
     elif args.command == "init":
         cmd_init(args)
+    elif args.command == "serve":
+        cfg = _build_config(args)
+        run_webhook_server(host=args.host, port=args.port, secret=args.secret, config=cfg)
+    elif args.command == "mcp":
+        run_mcp_stdio(Path(args.repo).resolve())
     else:
         parser.print_help()
 

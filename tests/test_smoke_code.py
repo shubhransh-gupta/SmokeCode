@@ -247,3 +247,131 @@ def test_parse_smoke_command_and_github_upsert():
         res = gh.upsert_summary_comment("owner/repo", 1, f"{SUMMARY_MARKER}\nnew")
         assert res["id"] == 99
         mock_patch.assert_called_once()
+
+
+def test_symbol_index_and_rag_context(tmp_path):
+    (tmp_path / "lib.py").write_text(
+        'def hash_password(pw, salt):\n    """Hash a password with salt."""\n    return pw + salt\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "handler.py").write_text("from lib import hash_password\n", encoding="utf-8")
+    diff = """diff --git a/handler.py b/handler.py
+--- a/handler.py
++++ b/handler.py
+@@ -1,1 +1,2 @@
+ from lib import hash_password
++res = hash_password("abc", "xyz")
+"""
+    files = parse_unified_diff(diff)
+    from smoke_code.indexer import SymbolIndex
+    ctx = SymbolIndex(tmp_path).resolve_diff_context(files)
+    assert "hash_password" in ctx
+    assert "lib.py:1" in ctx
+
+
+def test_linter_hub_parses_ruff_json(tmp_path):
+    from smoke_code.linters import LinterHub
+    hub = LinterHub(tmp_path)
+    (tmp_path / "a.py").write_text("import os\n", encoding="utf-8")
+    diff = """diff --git a/a.py b/a.py
+--- a/a.py
++++ b/a.py
+@@ -1,0 +1,1 @@
++import os
+"""
+    files = parse_unified_diff(diff)
+    with patch("smoke_code.linters.shutil.which", side_effect=lambda t: "/usr/bin/ruff" if t == "ruff" else None), \
+         patch.object(hub, "_run_cmd", return_value=json.dumps([
+             {"filename": "a.py", "location": {"row": 1}, "code": "F401", "message": "`os` imported but unused"}
+         ])):
+        findings = hub.run_on_diff(files)
+    assert len(findings) == 1
+    assert findings[0].title == "Ruff F401"
+    assert findings[0].source == "linter:ruff"
+
+
+def test_issue_spec_checker_and_coverage_gate(tmp_path):
+    from smoke_code.coverage_gate import CoverageGate
+    from smoke_code.issue_checker import IssueSpecChecker, extract_linked_issue_numbers
+
+    assert extract_linked_issue_numbers("Fixes #42 and closes #99") == [42, 99]
+
+    mock_llm = MagicMock()
+    mock_llm.generate.return_value = json.dumps({
+        "results": [{"issue_number": 42, "title": "Auth bug", "satisfied": True, "summary": "Fixed.", "gaps": []}]
+    })
+    res = IssueSpecChecker(mock_llm).check([{"number": 42, "title": "Auth bug", "body": "Fix login"}], "Updated auth.py")
+    assert len(res) == 1 and res[0].satisfied is True
+
+    (tmp_path / "coverage.xml").write_text(
+        '<coverage><packages><package><classes>'
+        '<class filename="app/auth.py" line-rate="0.85"/>'
+        '<class filename="app/low.py" line-rate="0.40"/>'
+        '</classes></package></packages></coverage>',
+        encoding="utf-8",
+    )
+    cov = CoverageGate(tmp_path, threshold=70.0).evaluate(["app/auth.py", "app/low.py"])
+    assert cov.available is True
+    assert cov.passed is False
+    assert cov.below_threshold == ["app/low.py"]
+
+
+def test_map_reduce_large_pr_chunking(tmp_path):
+    diffs = []
+    for i in range(10):
+        fp = tmp_path / f"mod_{i}.py"
+        fp.write_text(f"def fn_{i}():\n    return {i}\n", encoding="utf-8")
+        diffs.append(
+            f"diff --git a/mod_{i}.py b/mod_{i}.py\n"
+            f"--- a/mod_{i}.py\n+++ b/mod_{i}.py\n"
+            f"@@ -1,2 +1,2 @@\n def fn_{i}():\n-    return 0\n+    return {i}\n"
+        )
+    large_diff = "\n".join(diffs)
+
+    mock_llm = MagicMock()
+    mock_llm.generate.return_value = json.dumps({
+        "summary": "Chunk reviewed.",
+        "walkthrough": [],
+        "sequence_diagram": "",
+        "poem": "",
+        "findings": [],
+    })
+    cfg = SmokeConfig(api_key="test-key", target_repo_dir=tmp_path)
+    report = CodeReviewer(config=cfg, llm=mock_llm).review_diff(large_diff)
+    assert report.stats["files_reviewed"] == 10
+    assert mock_llm.generate.call_count == 2  # 10 files / CHUNK_SIZE=6 -> 2 parallel chunks
+
+
+def test_webhook_server_and_mcp_server(tmp_path):
+    import hashlib
+    import hmac
+    from smoke_code.mcp_server import handle_mcp_request
+    from smoke_code.server import handle_webhook_event, verify_github_signature
+
+    secret = "supersecret"
+    body = b'{"hello":"world"}'
+    sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    assert verify_github_signature(body, sig, secret) is True
+    assert verify_github_signature(body, "sha256=bad", secret) is False
+
+    cfg = SmokeConfig(api_key="test-key", target_repo_dir=tmp_path)
+    mock_gh = MagicMock()
+    res = handle_webhook_event(
+        "issue_comment",
+        {
+            "action": "created",
+            "repository": {"full_name": "shubhransh-gupta/SmokeCode"},
+            "issue": {"number": 7, "pull_request": {}},
+            "comment": {"body": "/smoke learn Always use type hints"},
+        },
+        config=cfg,
+        gh=mock_gh,
+    )
+    assert res["status"] == "learned"
+    mock_gh.post_issue_comment.assert_called_once()
+
+    init_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"}, tmp_path)
+    assert init_resp["result"]["serverInfo"]["name"] == "smoke-code"
+    list_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, tmp_path)
+    tool_names = [t["name"] for t in list_resp["result"]["tools"]]
+    assert set(tool_names) == {"smoke_review", "smoke_impact", "smoke_fix", "smoke_test_gen"}

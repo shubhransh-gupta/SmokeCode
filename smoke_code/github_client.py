@@ -106,6 +106,59 @@ class GitHubPRClient:
         resp.raise_for_status()
         return resp.json()
 
+    def get_issue(self, repo: str, issue_number: int) -> Dict[str, Any]:
+        resp = requests.get(
+            f"{self.api_url}/repos/{repo}/issues/{issue_number}",
+            headers=self.headers,
+            timeout=20,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def reply_to_review_comment(
+        self,
+        repo: str,
+        pr_number: int,
+        comment_id: int,
+        body: str,
+    ) -> Dict[str, Any]:
+        """Post a threaded reply to an existing inline PR review comment."""
+        resp = requests.post(
+            f"{self.api_url}/repos/{repo}/pulls/{pr_number}/comments/{comment_id}/replies",
+            headers=self.headers,
+            json={"body": body},
+            timeout=30,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def create_check_run(
+        self,
+        repo: str,
+        head_sha: str,
+        conclusion: str,
+        title: str,
+        summary: str,
+        name: str = "Smoke Code AI Review",
+    ) -> Optional[Dict[str, Any]]:
+        """Create a GitHub Check Run (requires checks:write permission)."""
+        resp = requests.post(
+            f"{self.api_url}/repos/{repo}/check-runs",
+            headers=self.headers,
+            json={
+                "name": name,
+                "head_sha": head_sha,
+                "status": "completed",
+                "conclusion": conclusion,
+                "output": {"title": title, "summary": summary[:60000]},
+            },
+            timeout=20,
+        )
+        if resp.status_code in (403, 404, 422):
+            return None
+        resp.raise_for_status()
+        return resp.json()
+
     def post_inline_review(
         self,
         repo: str,
