@@ -505,3 +505,37 @@ def test_git_hooks_install_and_uninstall(tmp_path):
     removed = uninstall_git_hooks(tmp_path)
     assert set(removed) == {"pre-commit", "pre-push"}
     assert not (tmp_path / ".git" / "hooks" / "pre-commit").exists()
+
+
+def test_github_app_jwt_and_bot_token_minting(monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from smoke_code.github_app import create_app_jwt, get_installation_token
+
+    # Generate an ephemeral RSA key in-memory for testing RS256 JWT signing
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+
+    jwt_tok = create_app_jwt("12345", pem)
+    assert jwt_tok.count(".") == 2
+
+    monkeypatch.setenv("SMOKECODE_APP_ID", "12345")
+    monkeypatch.setenv("SMOKECODE_APP_PRIVATE_KEY", pem)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("SMOKECODE_GITHUB_TOKEN", raising=False)
+
+    with patch("smoke_code.github_app.requests.get") as mock_get, \
+         patch("smoke_code.github_app.requests.post") as mock_post:
+        mock_get.return_value.json.return_value = {"id": 777}
+        mock_get.return_value.raise_for_status = lambda: None
+        mock_post.return_value.json.return_value = {"token": "ghs_smokecode_bot_token"}
+        mock_post.return_value.raise_for_status = lambda: None
+
+        gh = GitHubPRClient(repo="shubhransh-gupta/SmokeCode")
+        assert gh.token == "ghs_smokecode_bot_token"
+        mock_get.assert_called_once()
+        mock_post.assert_called_once()

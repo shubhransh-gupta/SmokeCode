@@ -14,9 +14,17 @@ inputs:
     description: 'API key for the selected AI provider (Gemini, Claude, OpenAI, DeepSeek, etc.)'
     required: true
   github-token:
-    description: 'GitHub token for posting PR walkthroughs and inline review comments'
+    description: 'GitHub token (or SmokeCode GitHub App token) for posting PR reviews'
     required: false
     default: ${{ github.token }}
+  app-id:
+    description: 'SmokeCode GitHub App ID (posts all comments & suggestions as smoke-code[bot])'
+    required: false
+    default: ''
+  app-private-key:
+    description: 'SmokeCode GitHub App Private Key PEM (posts all comments & suggestions as smoke-code[bot])'
+    required: false
+    default: ''
   provider:
     description: 'AI provider: gemini, anthropic, openai, deepseek, or ollama'
     required: false
@@ -82,6 +90,8 @@ runs:
         OPENAI_API_KEY: ${{ inputs.api-key }}
         DEEPSEEK_API_KEY: ${{ inputs.api-key }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
+        SMOKECODE_APP_ID: ${{ inputs.app-id }}
+        SMOKECODE_APP_PRIVATE_KEY: ${{ inputs.app-private-key }}
       run: |
         MODE="${{ inputs.mode }}"
         EXTRA=""

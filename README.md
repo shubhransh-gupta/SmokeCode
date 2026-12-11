@@ -127,14 +127,23 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: shubhransh-gupta/SmokeCode@v2
+      - uses: shubhransh-gupta/SmokeCode@v3
         with:
           mode: 'pr'
           api-key: ${{ secrets.GEMINI_API_KEY }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          app-id: ${{ secrets.SMOKECODE_APP_ID }}           # Optional: post as smoke-code[bot]
+          app-private-key: ${{ secrets.SMOKECODE_APP_PRIVATE_KEY }}
           provider: 'gemini'
           deep: 'true'
 ```
+
+### Posting All Comments & Suggestions as `smoke-code[bot]`
+By default, GitHub's `GITHUB_TOKEN` attributes all comments to `github-actions[bot]`. To have **all PR summaries, inline comments, and suggestions posted by `SmokeCode` (`smoke-code[bot]`)**:
+1. Create a **GitHub App** named **Smoke Code** (upload `assets/smoke-code-icon.png` as the App avatar) with `Pull requests: Read & write`, `Issues: Read & write`, and `Checks: Read & write`.
+2. Either:
+   - **GitHub Actions**: Add `SMOKECODE_APP_ID` and `SMOKECODE_APP_PRIVATE_KEY` to repo/org secrets and pass `app-id` + `app-private-key` (as shown above), **or**
+   - **Hosted Webhook Server**: Run `smoke-code serve` with `SMOKECODE_APP_ID`, `SMOKECODE_APP_PRIVATE_KEY`, and `GITHUB_WEBHOOK_SECRET` — any repo that installs the Smoke Code App automatically receives reviews from `smoke-code[bot]` with zero workflow file needed!
 
 ### Interactive PR Commands
 Comment on any Pull Request:

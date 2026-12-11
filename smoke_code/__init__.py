@@ -2,7 +2,7 @@
 Smoke Code - AI Code Reviewer, Blast-Radius Analyzer & Autonomous Self-Healing Agent.
 """
 
-__version__ = "3.0.0"
+__version__ = "3.1.0"
 __author__ = "Shubhransh Gupta"
 
 from .agent import SmokeCodeAgent

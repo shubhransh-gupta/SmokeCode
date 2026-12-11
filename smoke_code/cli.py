@@ -242,9 +242,8 @@ def cmd_pr(args) -> None:
         console.print(f"[bold green]Posted {forge.name} review to {repo_slug}#{pr_number_val}.[/bold green]")
         return
 
-    gh = GitHubPRClient(token=args.github_token)
-
     repo_slug = args.gh_repo or os.getenv("GITHUB_REPOSITORY")
+    gh = GitHubPRClient(token=args.github_token, repo=repo_slug)
     pr_number: Optional[int] = args.pr_number
     comment_body: str = ""
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "smoke-code-ai"
-version = "3.0.0"
+version = "3.1.0"
 description = "Smoke Code — AI Code Reviewer, Blast-Radius Analyzer, and Autonomous Self-Healing Agent."
 readme = "README.md"
 authors = [{ name = "Shubhransh Gupta" }]
@@ -41,6 +41,7 @@ dependencies = [
     "requests>=2.28.0",
     "pydantic>=2.0.0",
     "pyyaml>=6.0.0",
+    "cryptography>=41.0.0",
 ]
 
 [project.optional-dependencies]
