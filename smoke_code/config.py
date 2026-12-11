@@ -47,6 +47,9 @@ class SmokeConfig:
     create_branch: bool = True
     branch_prefix: str = "fix/smoke-code"
     deep_review: bool = False
+    use_sandbox: bool = False
+    sandbox_mode: str = "auto"
+    use_lsp: bool = True
 
     def validate(self):
         available_keys = [

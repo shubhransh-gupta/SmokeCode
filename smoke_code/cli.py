@@ -22,12 +22,15 @@ from rich.table import Table
 
 from .agent import SmokeCodeAgent
 from .config import SmokeConfig
+from .forges import create_forge
 from .git_ops import GitRepo
 from .github_client import GitHubPRClient, parse_smoke_command
+from .hooks import install_git_hooks, uninstall_git_hooks
 from .issue_checker import extract_linked_issue_numbers
 from .mcp_server import run_mcp_stdio
 from .reviewer import CodeReviewer
 from .runner import TestRunner
+from .sarif import report_to_sarif_json
 from .server import run_webhook_server
 from .smokecode_config import DEFAULT_SMOKECODE_YAML, LearningsStore, SmokeCodeRepoConfig
 from .test_gen import AutoTestGenerator
@@ -42,7 +45,7 @@ BANNER = """[bold cyan]
 [/bold cyan][dim]🥷💨 Smoke Code — AI PR Reviewer, Blast-Radius Analyzer & Self-Healing Agent[/dim]
 """
 
-KNOWN_SUBCOMMANDS = {"review", "pr", "heal", "test-gen", "init", "serve", "mcp"}
+KNOWN_SUBCOMMANDS = {"review", "pr", "heal", "test-gen", "init", "serve", "mcp", "install-hooks", "uninstall-hooks"}
 
 
 def _build_config(args) -> SmokeConfig:
@@ -60,6 +63,8 @@ def _build_config(args) -> SmokeConfig:
         target_repo_dir=repo_path,
         create_branch=not getattr(args, "no_branch", False),
         deep_review=getattr(args, "deep", False),
+        use_sandbox=getattr(args, "sandbox", False),
+        use_lsp=not getattr(args, "no_lsp", False),
     )
     try:
         cfg.validate()
@@ -100,10 +105,12 @@ def cmd_review(args) -> None:
         return
 
     reviewer = CodeReviewer(config=cfg)
-    with console.status("[bold cyan]Smoke Code analyzing diff, blast radius, and security...[/bold cyan]", spinner="dots"):
-        report = reviewer.review_diff(diff_text, deep=args.deep)
+    with console.status("[bold cyan]Smoke Code analyzing diff, blast radius, LSP & sandbox...[/bold cyan]", spinner="dots"):
+        report = reviewer.review_diff(diff_text, deep=args.deep, sandbox=args.sandbox)
 
-    if args.json:
+    if args.sarif:
+        print(report_to_sarif_json(report))
+    elif args.json:
         out = {
             "summary": report.summary,
             "stats": report.stats,
@@ -118,6 +125,7 @@ def cmd_review(args) -> None:
                     "suggestion": f.suggestion,
                     "confidence": f.confidence,
                     "source": f.source,
+                    "proof_tier": f.proof_tier,
                 }
                 for f in report.findings
             ],
@@ -134,6 +142,9 @@ def cmd_review(args) -> None:
         res = agent.fix_review_findings(report.findings, on_step=lambda m: console.print(f"  [dim]•[/dim] {m}"))
         status = "[bold green]VERIFIED & PASSING[/bold green]" if res["success"] else "[bold red]TESTS FAILED[/bold red]"
         console.print(f"Auto-fix outcome: {status} (patched: {', '.join(res['patched_files']) or 'none'})")
+
+    if getattr(args, "fail_on_critical", False) and any(f.severity == "critical" for f in report.findings):
+        sys.exit(1)
 
 
 def cmd_heal(args) -> None:
@@ -196,6 +207,41 @@ def cmd_test_gen(args) -> None:
 
 def cmd_pr(args) -> None:
     cfg = _build_config(args)
+    forge = create_forge(getattr(args, "forge", None), token=args.github_token)
+    if forge.name != "github":
+        repo_slug = (
+            args.gh_repo
+            or os.getenv("CI_PROJECT_PATH")
+            or os.getenv("CI_PROJECT_ID")
+            or os.getenv("BITBUCKET_REPO_FULL_NAME")
+        )
+        pr_number_val = (
+            args.pr_number
+            or (int(os.getenv("CI_MERGE_REQUEST_IID")) if os.getenv("CI_MERGE_REQUEST_IID") else None)
+            or (int(os.getenv("BITBUCKET_PR_ID")) if os.getenv("BITBUCKET_PR_ID") else None)
+        )
+        if not repo_slug or not pr_number_val:
+            console.print(f"[red]Error: --gh-repo and --pr-number are required for {forge.name}.[/red]")
+            sys.exit(1)
+        pr_meta = forge.get_pr(repo_slug, pr_number_val)
+        diff_text = forge.get_diff(repo_slug, pr_number_val)
+        existing = forge.list_inline_comments(repo_slug, pr_number_val)
+        reviewer = CodeReviewer(config=cfg)
+        report = reviewer.review_diff(diff_text, pr_title=pr_meta.title, pr_body=pr_meta.body, existing_comments=existing, deep=args.deep)
+        forge.upsert_summary(repo_slug, pr_number_val, report.to_markdown())
+        if pr_meta.head_sha and report.findings:
+            forge.post_inline_comments(repo_slug, pr_number_val, pr_meta.head_sha, report.findings)
+            crit_count = sum(1 for f in report.findings if f.severity == "critical")
+            forge.set_commit_status(
+                repo_slug,
+                pr_meta.head_sha,
+                conclusion="action_required" if crit_count > 0 else "success",
+                title=f"Smoke Code: {len(report.findings)} finding(s)",
+                summary=report.to_markdown(),
+            )
+        console.print(f"[bold green]Posted {forge.name} review to {repo_slug}#{pr_number_val}.[/bold green]")
+        return
+
     gh = GitHubPRClient(token=args.github_token)
 
     repo_slug = args.gh_repo or os.getenv("GITHUB_REPOSITORY")
@@ -329,18 +375,23 @@ def main() -> None:
     p_rev.add_argument("--base", "-b", type=str, default=None, help="Base branch/ref to diff against (e.g. main)")
     p_rev.add_argument("--staged", action="store_true", help="Review staged changes only")
     p_rev.add_argument("--deep", action="store_true", help="Run multi-perspective deep security & performance review")
+    p_rev.add_argument("--sandbox", action="store_true", help="Run adversarial bug reproducers in isolated sandbox")
+    p_rev.add_argument("--no-lsp", action="store_true", help="Disable live LSP compiler diagnostics")
     p_rev.add_argument("--fix", action="store_true", help="Auto-fix findings and verify with test suite")
+    p_rev.add_argument("--fail-on-critical", action="store_true", help="Exit with code 1 if critical findings exist")
     p_rev.add_argument("--test-cmd", "-t", type=str, default=None, help="Custom test command for --fix")
     p_rev.add_argument("--max-attempts", type=int, default=4, help="Max auto-fix iterations")
     p_rev.add_argument("--markdown", action="store_true", help="Output raw Markdown report")
     p_rev.add_argument("--json", action="store_true", help="Output JSON report")
+    p_rev.add_argument("--sarif", action="store_true", help="Output SARIF 2.1.0 report")
 
     # pr
-    p_pr = sub.add_parser("pr", help="Review a GitHub Pull Request & handle /smoke commands")
+    p_pr = sub.add_parser("pr", help="Review a GitHub/GitLab/Bitbucket PR/MR & handle /smoke commands")
     _add_common_flags(p_pr)
-    p_pr.add_argument("--gh-repo", type=str, default=None, help="GitHub repo (owner/name)")
-    p_pr.add_argument("--pr-number", type=int, default=None, help="Pull Request number")
-    p_pr.add_argument("--github-token", type=str, default=None, help="GitHub token override")
+    p_pr.add_argument("--forge", type=str, default=None, help="Forge provider: github, gitlab, bitbucket (auto-detected)")
+    p_pr.add_argument("--gh-repo", type=str, default=None, help="Repo slug (owner/name or GitLab project path)")
+    p_pr.add_argument("--pr-number", type=int, default=None, help="PR / MR number")
+    p_pr.add_argument("--github-token", type=str, default=None, help="Forge API token override")
     p_pr.add_argument("--deep", action="store_true", help="Run multi-perspective deep review")
 
     # heal
@@ -374,8 +425,16 @@ def main() -> None:
     p_mcp = sub.add_parser("mcp", help="Run Smoke Code as a stdio MCP server for IDEs")
     p_mcp.add_argument("--repo", "-r", type=str, default=".", help="Default repository path")
 
+    # install-hooks / uninstall-hooks
+    p_ih = sub.add_parser("install-hooks", help="Install Smoke Code git pre-commit / pre-push hooks")
+    p_ih.add_argument("--repo", "-r", type=str, default=".", help="Path to git repo")
+    p_ih.add_argument("--hooks", nargs="+", default=["pre-commit"], choices=["pre-commit", "pre-push"], help="Hooks to install")
+
+    p_uh = sub.add_parser("uninstall-hooks", help="Remove Smoke Code managed git hooks")
+    p_uh.add_argument("--repo", "-r", type=str, default=".", help="Path to git repo")
+
     args = parser.parse_args(argv)
-    if args.command != "mcp" and not getattr(args, "json", False) and not getattr(args, "markdown", False):
+    if args.command != "mcp" and not getattr(args, "json", False) and not getattr(args, "markdown", False) and not getattr(args, "sarif", False):
         console.print(BANNER)
 
     if args.command == "review":
@@ -393,6 +452,12 @@ def main() -> None:
         run_webhook_server(host=args.host, port=args.port, secret=args.secret, config=cfg)
     elif args.command == "mcp":
         run_mcp_stdio(Path(args.repo).resolve())
+    elif args.command == "install-hooks":
+        installed = install_git_hooks(Path(args.repo).resolve(), hooks=args.hooks)
+        console.print(f"[bold green]Installed git hooks:[/bold green] {', '.join(str(p) for p in installed)}")
+    elif args.command == "uninstall-hooks":
+        removed = uninstall_git_hooks(Path(args.repo).resolve())
+        console.print(f"[bold green]Removed git hooks:[/bold green] {', '.join(removed) or 'none'}")
     else:
         parser.print_help()
 

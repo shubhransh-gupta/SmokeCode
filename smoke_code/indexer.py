@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Dict, List, Set
 
 from .diff_parser import DiffFile
+from .polyglot import EXT_TO_LANG, extract_polyglot_symbols
 
 
 IGNORED_DIRS = {
@@ -19,7 +20,7 @@ IGNORED_DIRS = {
     "dist", "build", ".build", ".pytest_cache", "DerivedData",
 }
 
-CODE_EXTENSIONS = {".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".swift"}
+CODE_EXTENSIONS = set(EXT_TO_LANG.keys())
 
 REGEX_SYMBOL_PATTERNS = [
     re.compile(r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)"),
@@ -66,10 +67,8 @@ class SymbolIndex:
                     text = full.read_text(encoding="utf-8", errors="ignore")
                 except Exception:
                     continue
-                if ext == ".py":
-                    self._index_python(rel, text)
-                else:
-                    self._index_regex(rel, text)
+                for sym in extract_polyglot_symbols(rel, text):
+                    self._add(SymbolEntry(sym.name, sym.kind, sym.file, sym.line, sym.signature, sym.docstring))
         return self
 
     def _add(self, entry: SymbolEntry) -> None:
