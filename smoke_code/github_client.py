@@ -7,6 +7,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 import requests
 
+from .github_app import get_installation_token
 from .reviewer import ReviewFinding, SUMMARY_MARKER
 
 
@@ -29,11 +30,28 @@ def parse_smoke_command(comment_body: str) -> Optional[Tuple[str, str]]:
 class GitHubPRClient:
     """Lightweight GitHub REST API v3 client for Pull Request automation."""
 
-    def __init__(self, token: Optional[str] = None, api_url: str = "https://api.github.com"):
-        self.token = token or os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
-        if not self.token:
-            raise ValueError("GITHUB_TOKEN is required for GitHub PR operations.")
+    def __init__(
+        self,
+        token: Optional[str] = None,
+        api_url: str = "https://api.github.com",
+        repo: Optional[str] = None,
+        installation_id: Optional[int] = None,
+    ):
         self.api_url = api_url.rstrip("/")
+        resolved_token = token or os.getenv("SMOKECODE_GITHUB_TOKEN")
+        if not resolved_token and os.getenv("SMOKECODE_APP_ID") and os.getenv("SMOKECODE_APP_PRIVATE_KEY"):
+            if repo or installation_id:
+                resolved_token = get_installation_token(
+                    installation_id=installation_id,
+                    repo=repo,
+                    api_url=self.api_url,
+                )
+        self.token = resolved_token or os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
+        if not self.token:
+            raise ValueError(
+                "GitHub authentication required: set SMOKECODE_APP_ID + SMOKECODE_APP_PRIVATE_KEY, "
+                "SMOKECODE_GITHUB_TOKEN, or GITHUB_TOKEN."
+            )
         self.headers = {
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/vnd.github+json",
@@ -165,7 +183,7 @@ class GitHubPRClient:
         pr_number: int,
         commit_id: str,
         findings: List[ReviewFinding],
-        review_body: str = "Smoke Code inline review comments.",
+        review_body: str = "🥷💨 **Smoke Code** inline review & suggestions:",
     ) -> Optional[Dict[str, Any]]:
         """Post inline review comments with committable suggestion blocks."""
         if not findings:

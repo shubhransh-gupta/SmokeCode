@@ -34,10 +34,11 @@ def handle_webhook_event(
     gh: Optional[GitHubPRClient] = None,
 ) -> Dict[str, Any]:
     """Process a single GitHub webhook event and return an action summary dict."""
-    gh_client = gh or GitHubPRClient()
     repo_slug = (payload.get("repository") or {}).get("full_name")
     if not repo_slug:
         return {"status": "ignored", "reason": "missing repository.full_name"}
+    inst_id = (payload.get("installation") or {}).get("id")
+    gh_client = gh or GitHubPRClient(repo=repo_slug, installation_id=int(inst_id) if inst_id else None)
 
     if event_type == "pull_request":
         action = payload.get("action")

@@ -32,5 +32,7 @@ jobs:
           mode: 'pr'
           api-key: ${{ secrets.GEMINI_API_KEY }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          app-id: ${{ secrets.SMOKECODE_APP_ID }}
+          app-private-key: ${{ secrets.SMOKECODE_APP_PRIVATE_KEY }}
           provider: 'gemini'
           deep: 'true'
