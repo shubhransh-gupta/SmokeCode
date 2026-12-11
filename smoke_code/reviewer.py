@@ -312,24 +312,28 @@ class CodeReviewer:
                 symbol_rag_ctx=symbol_rag_ctx,
             )
 
-        # 5. Deep multi-perspective passes (if requested)
+        # 5. Deep multi-perspective passes (if requested) — non-fatal if a specialist pass times out
         use_deep = self.config.deep_review if deep is None else deep
         if use_deep:
             deep_diff = "\n\n".join(df.format_numbered_diff(max_lines=140) for df in diff_files[:12])
-            sec_findings = self._run_specialist_pass(
-                deep_diff,
-                role="Security & Concurrency Auditor",
-                focus="injection, auth/authz flaws, race conditions, resource leaks, unsafe deserialization, SSRF/XSS",
-                source="deep-security",
-            )
-            perf_findings = self._run_specialist_pass(
-                deep_diff,
-                role="Performance & Edge-Case Hunter",
-                focus="N+1 queries, O(n^2) loops, unbounded memory growth, null/empty inputs, off-by-one errors",
-                source="deep-perf",
-            )
-            llm_findings.extend(sec_findings)
-            llm_findings.extend(perf_findings)
+            for role, focus, source in [
+                (
+                    "Security & Concurrency Auditor",
+                    "injection, auth/authz flaws, race conditions, resource leaks, unsafe deserialization, SSRF/XSS",
+                    "deep-security",
+                ),
+                (
+                    "Performance & Edge-Case Hunter",
+                    "N+1 queries, O(n^2) loops, unbounded memory growth, null/empty inputs, off-by-one errors",
+                    "deep-perf",
+                ),
+            ]:
+                try:
+                    llm_findings.extend(
+                        self._run_specialist_pass(deep_diff, role=role, focus=focus, source=source)
+                    )
+                except Exception:
+                    pass
 
         # 6. Merge, verify lines against diff, and deduplicate
         merged = self._verify_and_dedup(
