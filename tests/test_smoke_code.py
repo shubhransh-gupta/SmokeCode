@@ -375,3 +375,133 @@ def test_webhook_server_and_mcp_server(tmp_path):
     list_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, tmp_path)
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
     assert set(tool_names) == {"smoke_review", "smoke_impact", "smoke_fix", "smoke_test_gen"}
+
+
+def test_forge_abstraction_gitlab_bitbucket_and_autodetect(monkeypatch):
+    from smoke_code.forges import BitbucketForge, GitLabForge, create_forge
+
+    monkeypatch.setenv("GITLAB_TOKEN", "glpat-test")
+    monkeypatch.setenv("GITLAB_CI", "true")
+    forge = create_forge()
+    assert isinstance(forge, GitLabForge)
+
+    monkeypatch.delenv("GITLAB_CI", raising=False)
+    monkeypatch.setenv("BITBUCKET_TOKEN", "bb-test")
+    monkeypatch.setenv("BITBUCKET_BUILD_NUMBER", "12")
+    forge_bb = create_forge()
+    assert isinstance(forge_bb, BitbucketForge)
+
+    with patch("smoke_code.forges.gitlab.requests.get") as mock_get:
+        mock_get.return_value.json.return_value = {
+            "changes": [{"old_path": "a.py", "new_path": "a.py", "diff": "@@ -1 +1 @@\n-x=1\n+x=2\n"}]
+        }
+        mock_get.return_value.raise_for_status = lambda: None
+        diff = forge.get_diff("group/proj", 10)
+        assert "diff --git a/a.py b/a.py" in diff
+
+
+def test_sarif_2_1_0_exporter():
+    from smoke_code.reviewer import ReviewReport
+    from smoke_code.sarif import report_to_sarif
+
+    report = ReviewReport(
+        summary="Test",
+        findings=[
+            ReviewFinding(
+                file="app/auth.py",
+                line=12,
+                severity="critical",
+                category="security",
+                title="SQL Injection",
+                body="Use parameterized queries.",
+                proof_tier="PROVEN IN SANDBOX",
+            )
+        ],
+    )
+    sarif = report_to_sarif(report)
+    assert sarif["version"] == "2.1.0"
+    assert len(sarif["runs"]) == 1
+    res = sarif["runs"][0]["results"][0]
+    assert res["level"] == "error"
+    assert res["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "app/auth.py"
+    assert res["locations"][0]["physicalLocation"]["region"]["startLine"] == 12
+    assert res["properties"]["proof_tier"] == "PROVEN IN SANDBOX"
+
+
+def test_sandbox_runner_and_adversarial_proof(tmp_path):
+    from smoke_code.sandbox import SandboxRunner
+
+    (tmp_path / "buggy.py").write_text("def div(a, b):\n    return a / b\n", encoding="utf-8")
+    runner = SandboxRunner(tmp_path, mode="isolated-fs")
+    res = runner.run_command("python3 -c \"from buggy import div; assert div(4, 2) == 2\"")
+    assert res.passed is True
+    assert res.mode == "isolated-fs"
+
+    # Prove a real ZeroDivisionError finding in sandbox
+    mock_llm = MagicMock()
+    mock_llm.generate.return_value = json.dumps({
+        "filename": "_smoke_repro.py",
+        "command": "python3 _smoke_repro.py",
+        "code": "from buggy import div\ndiv(1, 0)\n",
+    })
+    finding = ReviewFinding(
+        file="buggy.py",
+        line=2,
+        severity="critical",
+        category="bug",
+        title="ZeroDivisionError on b=0",
+        body="Division by zero is unhandled.",
+    )
+    proven, evidence = runner.prove_finding(finding, mock_llm)
+    assert proven is True
+    assert "ZeroDivisionError" in evidence
+    assert not (tmp_path / "_smoke_repro.py").exists()  # Host repo remains clean!
+
+
+def test_polyglot_ast_and_lsp_framing(tmp_path):
+    from io import BytesIO
+    from smoke_code.lsp_client import LSPClient, encode_lsp_message, read_lsp_message
+    from smoke_code.polyglot import extract_polyglot_symbols
+
+    go_syms = extract_polyglot_symbols("srv.go", "type Server struct{}\nfunc (s *Server) Start(port int) error { return nil }\n")
+    assert {s.name for s in go_syms} >= {"Server", "Start"}
+
+    ts_syms = extract_polyglot_symbols("api.ts", "export interface User { id: string }\nexport async function fetchUser(id: string) {}\n")
+    assert {s.name for s in ts_syms} >= {"User", "fetchUser"}
+
+    rs_syms = extract_polyglot_symbols("lib.rs", "pub struct Engine {}\npub async fn run_engine() {}\n")
+    assert {s.name for s in rs_syms} >= {"Engine", "run_engine"}
+
+    # Test LSP JSON-RPC Content-Length framing roundtrip
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+    encoded = encode_lsp_message(msg)
+    decoded = read_lsp_message(BytesIO(encoded))
+    assert decoded == msg
+
+    # Test LSPClient.diagnose_diff with mocked _query_server
+    (tmp_path / "app.py").write_text("x: int = 'bad'\n", encoding="utf-8")
+    diff = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1,0 +1,1 @@\n+x: int = 'bad'\n"
+    files = parse_unified_diff(diff)
+    lsp = LSPClient(tmp_path)
+    with patch("smoke_code.lsp_client.shutil.which", return_value="/usr/bin/pyright-langserver"), \
+         patch.object(lsp, "_query_server", return_value=[
+             ("app.py", {"severity": 1, "range": {"start": {"line": 0}}, "message": "Type 'str' cannot be assigned to 'int'"})
+         ]):
+        findings = lsp.diagnose_diff(files)
+    assert len(findings) == 1
+    assert findings[0].proof_tier == "COMPILER / LSP / SAST"
+    assert findings[0].severity == "critical"
+
+
+def test_git_hooks_install_and_uninstall(tmp_path):
+    from smoke_code.hooks import install_git_hooks, uninstall_git_hooks
+
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    installed = install_git_hooks(tmp_path, hooks=["pre-commit", "pre-push"])
+    assert len(installed) == 2
+    assert (tmp_path / ".git" / "hooks" / "pre-commit").is_file()
+    assert (tmp_path / ".git" / "hooks" / "pre-push").is_file()
+
+    removed = uninstall_git_hooks(tmp_path)
+    assert set(removed) == {"pre-commit", "pre-push"}
+    assert not (tmp_path / ".git" / "hooks" / "pre-commit").exists()

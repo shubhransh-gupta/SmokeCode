@@ -19,6 +19,8 @@ from .indexer import SymbolIndex
 from .issue_checker import IssueSpecChecker, IssueSpecResult
 from .linters import LinterHub
 from .llm import UnifiedLLM
+from .lsp_client import LSPClient
+from .sandbox import SandboxRunner
 from .smokecode_config import LearningsStore, SmokeCodeRepoConfig
 from .static_analyzer import StaticAnalyzer
 
@@ -44,12 +46,13 @@ class ReviewFinding:
     suggestion: Optional[str] = None
     confidence: float = 0.85
     source: str = "llm"
+    proof_tier: str = "AI HEURISTIC"
 
     def to_github_comment_body(self) -> str:
         badge = SEVERITY_BADGES.get(self.severity, "🟡 **SUGGESTION**")
         conf_pct = int(round(self.confidence * 100))
         parts = [
-            f"{badge} · `{self.category}` · *Confidence: {conf_pct}%*",
+            f"{badge} · `{self.proof_tier}` · `{self.category}` · *Confidence: {conf_pct}%*",
             f"**{self.title}**",
             "",
             self.body,
@@ -205,6 +208,8 @@ class CodeReviewer:
         )
         self.static_analyzer = StaticAnalyzer()
         self.linter_hub = LinterHub(self.repo_dir)
+        self.lsp_client = LSPClient(self.repo_dir)
+        self.sandbox_runner = SandboxRunner(self.repo_dir, mode=config.sandbox_mode)
         self.impact_analyzer = ImpactAnalyzer(self.repo_dir)
         self.symbol_index = SymbolIndex(self.repo_dir)
         self.learnings = LearningsStore(self.repo_dir)
@@ -218,6 +223,7 @@ class CodeReviewer:
         deep: Optional[bool] = None,
         linked_issues: Optional[List[Dict[str, Any]]] = None,
         coverage_threshold: float = 70.0,
+        sandbox: Optional[bool] = None,
     ) -> ReviewReport:
         """Review a unified diff (with map-reduce chunking for large PRs) and return ReviewReport."""
         all_files = parse_unified_diff(diff_text)
@@ -256,11 +262,16 @@ class CodeReviewer:
                             suggestion=sf.suggestion,
                             confidence=sf.confidence,
                             source="static",
+                            proof_tier="COMPILER / LSP / SAST",
                         )
                     )
 
-        # 2. Polyglot external linters / SAST tools (ruff, bandit, eslint, semgrep)
+        # 2. Polyglot external linters / SAST + live LSP diagnostics
         linter_findings = self.linter_hub.run_on_diff(diff_files)
+        for lf in linter_findings:
+            lf.proof_tier = "COMPILER / LSP / SAST"
+        lsp_findings = self.lsp_client.diagnose_diff(diff_files) if self.config.use_lsp else []
+        linter_findings.extend(lsp_findings)
 
         # 3. Blast radius & Symbol-RAG context
         blast_report: Optional[ImpactReport] = None
@@ -326,6 +337,17 @@ class CodeReviewer:
             diff_map=diff_map,
             existing_comments=existing_comments or [],
         )
+
+        # 6b. Adversarial sandbox proof for top critical/warning findings
+        use_sb = self.config.use_sandbox if sandbox is None else sandbox
+        if use_sb:
+            for f in merged:
+                if f.severity in ("critical", "warning") and f.proof_tier != "PROVEN IN SANDBOX":
+                    proven, evidence = self.sandbox_runner.prove_finding(f, self.llm)
+                    if proven:
+                        f.proof_tier = "PROVEN IN SANDBOX"
+                        f.confidence = 1.0
+                        f.body = f"{f.body}\n\n**Sandbox Reproducer Traceback:**\n```\n{evidence}\n```"
 
         # 7. Linked Issue Spec Verification & Coverage Gate
         issue_specs: List[IssueSpecResult] = []

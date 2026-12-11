@@ -40,6 +40,10 @@ CodeRabbit stops at **comments**. **Smoke Code** reviews your PRs with the same 
 | **Polyglot Linter Hub (`ruff`, `bandit`, `eslint`, `semgrep`)** | ✅ | ✅ |
 | **Linked Issue Spec Verification & Coverage Gate** | Partial | ✅ |
 | **GitHub App Webhook Server & Built-in IDE MCP Server** | Partial | ✅ |
+| **Multi-Forge Native (GitHub, GitLab, Bitbucket) + SARIF 2.1.0** | Partial | ✅ |
+| **Ephemeral Sandbox Adversarial Bug Prover (`--sandbox`)** | ❌ | ✅ |
+| **Live LSP Compiler Diagnostics + 15+ Language Polyglot AST** | Partial | ✅ |
+| **Local Git Hooks (`install-hooks`) & Universal Dockerfile** | ❌ | ✅ |
 
 ---
 
