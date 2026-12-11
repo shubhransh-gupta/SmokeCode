@@ -1,12 +1,12 @@
 """
-Subprocess test runner and automatic framework detector.
+Subprocess test runner and automatic framework detector for Smoke Code.
 """
 
 import os
 import sys
 import subprocess
 from pathlib import Path
-from typing import Tuple, Optional
+from typing import Optional
 from dataclasses import dataclass
 
 
@@ -34,17 +34,14 @@ class TestRunner:
         if self.custom_cmd:
             return self.custom_cmd
 
-        # Swift / SPM
         if (self.repo_dir / "Package.swift").is_file():
             return "swift test"
 
-        # Fastlane
         if (self.repo_dir / "fastlane" / "Fastfile").is_file() or (self.repo_dir / "Fastfile").is_file():
             if (self.repo_dir / "Gemfile").is_file():
                 return "bundle exec fastlane test"
             return "fastlane test"
 
-        # Xcode workspace / project
         workspaces = sorted(self.repo_dir.glob("*.xcworkspace"))
         if workspaces:
             scheme = workspaces[0].stem
@@ -55,21 +52,17 @@ class TestRunner:
             scheme = projects[0].stem
             return f"xcodebuild test -project {projects[0].name} -scheme {scheme} -destination 'generic/platform=iOS Simulator'"
 
-        # Python
         if (self.repo_dir / "pytest.ini").is_file() or (self.repo_dir / "pyproject.toml").is_file() or (self.repo_dir / "tests").is_dir():
             return "pytest"
         if (self.repo_dir / "setup.py").is_file():
             return "python -m unittest discover"
 
-        # Node / JS
         if (self.repo_dir / "package.json").is_file():
             return "npm test"
 
-        # Rust
         if (self.repo_dir / "Cargo.toml").is_file():
             return "cargo test"
 
-        # Go
         if (self.repo_dir / "go.mod").is_file():
             return "go test ./..."
 
@@ -82,6 +75,9 @@ class TestRunner:
         py_bin_dir = str(Path(sys.executable).parent)
         if py_bin_dir not in env.get("PATH", ""):
             env["PATH"] = f"{py_bin_dir}:{env.get('PATH', '')}"
+        repo_str = str(self.repo_dir)
+        if repo_str not in env.get("PYTHONPATH", ""):
+            env["PYTHONPATH"] = f"{repo_str}:{env.get('PYTHONPATH', '')}" if env.get("PYTHONPATH") else repo_str
 
         try:
             res = subprocess.run(
@@ -91,7 +87,7 @@ class TestRunner:
                 capture_output=True,
                 text=True,
                 timeout=self.timeout,
-                env=env
+                env=env,
             )
             passed = (res.returncode == 0)
             combined_output = (res.stdout + "\n" + res.stderr).strip()

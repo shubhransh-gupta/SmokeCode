@@ -1,4 +1,4 @@
-name: Patch Pilot Self-Healing CI
+name: Smoke Code Self-Healing CI
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   heal:
-    if: contains(github.event.comment.body, '/heal') || github.event_name == 'workflow_dispatch'
+    if: contains(github.event.comment.body, '/heal') || contains(github.event.comment.body, '/smoke fix') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -19,9 +19,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Run Patch Pilot Action
-        uses: shubhransh-gupta/patch-pilot@v1
+      - name: Run Smoke Code Self-Healing
+        uses: ./
         with:
+          mode: 'heal'
           api-key: ${{ secrets.GEMINI_API_KEY }}
           provider: 'gemini'
           issue: 'Fix failing unit tests in test suite'

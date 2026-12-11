@@ -1,0 +1,249 @@
+import json
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from smoke_code.agent import SmokeCodeAgent
+from smoke_code.config import PatchConfig, SmokeConfig
+from smoke_code.diff_parser import parse_unified_diff
+from smoke_code.github_client import GitHubPRClient, parse_smoke_command
+from smoke_code.impact import ImpactAnalyzer
+from smoke_code.reviewer import CodeReviewer, ReviewFinding, SUMMARY_MARKER
+from smoke_code.runner import TestRunner
+from smoke_code.smokecode_config import LearningsStore, SmokeCodeRepoConfig
+from smoke_code.static_analyzer import StaticAnalyzer
+from smoke_code.test_gen import AutoTestGenerator
+
+
+SAMPLE_DIFF = """diff --git a/app/auth.py b/app/auth.py
+index 1111111..2222222 100644
+--- a/app/auth.py
++++ b/app/auth.py
+@@ -1,5 +1,9 @@
+-def login(user):
+-    return user == "admin"
++def login(user, roles=[]):
++    try:
++        return eval(user)
++    except:
++        return False
+"""
+
+
+def test_config_defaults_and_alias():
+    cfg = SmokeConfig()
+    assert cfg.max_healing_attempts == 4
+    assert PatchConfig is SmokeConfig
+
+
+def test_runner_detection(tmp_path):
+    runner = TestRunner(repo_dir=tmp_path)
+    assert runner.detect_test_command() == "pytest"
+
+
+def test_diff_parser_lines_and_formatting():
+    files = parse_unified_diff(SAMPLE_DIFF)
+    assert len(files) == 1
+    df = files[0]
+    assert df.path == "app/auth.py"
+    assert df.status == "modified"
+    assert df.additions == 5
+    assert df.deletions == 2
+    assert df.commentable_lines == {1, 2, 3, 4, 5}
+    assert df.nearest_commentable_line(99) == 5
+    formatted = df.format_numbered_diff()
+    assert "[L1] +def login(user, roles=[]):" in formatted
+
+
+def test_smokecode_config_and_learnings(tmp_path):
+    cfg_file = tmp_path / ".smokecode.yaml"
+    cfg_file.write_text(
+        """
+language: "en-US"
+reviews:
+  profile: "chill"
+  path_filters:
+    - "!dist/**"
+    - "!*.lock"
+  path_instructions:
+    - path: "app/**"
+      instructions: "Check auth invariants."
+""",
+        encoding="utf-8",
+    )
+    rc = SmokeCodeRepoConfig.load(tmp_path)
+    assert rc.reviews.profile == "chill"
+    assert rc.should_review_file("app/auth.py") is True
+    assert rc.should_review_file("dist/bundle.js") is False
+    assert rc.instructions_for_file("app/auth.py") == ["Check auth invariants."]
+
+    store = LearningsStore(tmp_path)
+    store.add("Always validate JWT expiry", scope="app/**")
+    assert store.for_files(["app/auth.py"]) == ["Always validate JWT expiry"]
+
+
+def test_static_analyzer_catches_ast_and_secrets():
+    code = (
+        'API_KEY = "sk-1234567890abcdef1234567890"\n'
+        "def bad(items=[]):\n"
+        "    try:\n"
+        "        return eval('1+1')\n"
+        "    except:\n"
+        "        return None\n"
+    )
+    analyzer = StaticAnalyzer()
+    findings = analyzer.analyze_file("app/auth.py", code, changed_lines={1, 2, 3, 4, 5, 6})
+    titles = [f.title for f in findings]
+    assert any("secret" in t.lower() or "key" in t.lower() for t in titles)
+    assert any("Mutable default" in t for t in titles)
+    assert any("eval()" in t for t in titles)
+    assert any("Bare `except:`" in t for t in titles)
+
+
+def test_impact_analyzer_detects_downstream_callers_and_tests(tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "tests").mkdir()
+    auth_file = tmp_path / "app" / "auth.py"
+    auth_file.write_text("def verify_token(tok):\n    return tok == 'ok'\n", encoding="utf-8")
+    (tmp_path / "app" / "routes.py").write_text("from app.auth import verify_token\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_auth.py").write_text("from app.auth import verify_token\n", encoding="utf-8")
+
+    diff = """diff --git a/app/auth.py b/app/auth.py
+--- a/app/auth.py
++++ b/app/auth.py
+@@ -1,2 +1,2 @@
+-def verify_token(tok):
++def verify_token(tok, strict=True):
+     return tok == 'ok'
+"""
+    files = parse_unified_diff(diff)
+    impact = ImpactAnalyzer(tmp_path).analyze(files)
+    assert "verify_token" in impact.changed_symbols
+    assert "app/routes.py" in impact.impacted_files
+    assert "tests/test_auth.py" in impact.impacted_tests
+
+
+def test_code_reviewer_with_guardrail_and_deep_mode(tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "auth.py").write_text(
+        "def login(user, roles=[]):\n    try:\n        return eval(user)\n    except:\n        return False\n",
+        encoding="utf-8",
+    )
+
+    mock_llm = MagicMock()
+    mock_llm.generate.side_effect = [
+        json.dumps({
+            "summary": "Refactored login function.",
+            "walkthrough": [{"file": "app/auth.py", "summary": "Updated login", "risk": "high"}],
+            "sequence_diagram": "sequenceDiagram\n  User->>Auth: login()",
+            "poem": "Code flows like smoke in the night.",
+            "findings": [
+                {
+                    "file": "app/auth.py",
+                    "line": 3,
+                    "severity": "critical",
+                    "category": "security",
+                    "title": "Arbitrary code execution",
+                    "body": "Remove eval.",
+                    "suggestion": "        return user == 'admin'",
+                    "confidence": 0.95,
+                },
+                {
+                    "file": "nonexistent/hallucinated.py",
+                    "line": 10,
+                    "severity": "warning",
+                    "category": "bug",
+                    "title": "Hallucinated file",
+                    "body": "Should be dropped by guardrail.",
+                    "confidence": 0.9,
+                },
+            ],
+        }),
+        json.dumps({"findings": []}),  # deep security pass
+        json.dumps({"findings": []}),  # deep perf pass
+    ]
+
+    cfg = SmokeConfig(api_key="test-key", target_repo_dir=tmp_path, deep_review=True)
+    reviewer = CodeReviewer(config=cfg, llm=mock_llm)
+    report = reviewer.review_diff(SAMPLE_DIFF, pr_title="Update login")
+
+    assert all(f.file == "app/auth.py" for f in report.findings)
+    assert not any(f.file == "nonexistent/hallucinated.py" for f in report.findings)
+
+    md = report.to_markdown()
+    assert SUMMARY_MARKER in md
+    assert "```mermaid" in md
+    assert "Blast Radius" in md
+    assert "Smoke Code Poem" in md
+
+    crit = [f for f in report.findings if f.title == "Arbitrary code execution"][0]
+    assert "```suggestion" in crit.to_github_comment_body()
+
+
+def test_auto_test_generator_and_verified_fix(tmp_path):
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_calc.py").write_text(
+        "from calc import add\ndef test_add():\n    assert add(2, 3) == 5\n",
+        encoding="utf-8",
+    )
+
+    cfg = SmokeConfig(api_key="test-key", target_repo_dir=tmp_path)
+    mock_llm = MagicMock()
+    mock_llm.generate.return_value = json.dumps({
+        "calc.py": "def add(a, b):\n    return a + b\n"
+    })
+
+    agent = SmokeCodeAgent(config=cfg)
+    agent.llm = mock_llm
+    findings = [
+        ReviewFinding(
+            file="calc.py",
+            line=2,
+            severity="critical",
+            category="bug",
+            title="Wrong operator",
+            body="Uses subtraction instead of addition.",
+            suggestion="    return a + b",
+        )
+    ]
+    res = agent.fix_review_findings(findings)
+    assert res["success"] is True
+    assert "calc.py" in res["patched_files"]
+
+    # Test AutoTestGenerator
+    diff = """diff --git a/calc.py b/calc.py
+--- a/calc.py
++++ b/calc.py
+@@ -1,2 +1,2 @@
+ def add(a, b):
+-    return a - b
++    return a + b
+"""
+    gen_llm = MagicMock()
+    gen_llm.generate.return_value = json.dumps({
+        "tests/test_calc_gen.py": "from calc import add\ndef test_add_zero():\n    assert add(0, 5) == 5\n"
+    })
+    gen = AutoTestGenerator(tmp_path, gen_llm, agent.runner)
+    tg_res = gen.generate_and_verify(diff)
+    assert tg_res.verified is True
+    assert "tests/test_calc_gen.py" in tg_res.generated_files
+
+
+def test_parse_smoke_command_and_github_upsert():
+    assert parse_smoke_command("/smoke review") == ("review", "")
+    assert parse_smoke_command("@smoke-code learn Use dataclasses") == ("learn", "Use dataclasses")
+    assert parse_smoke_command("LGTM!") is None
+
+    gh = GitHubPRClient(token="ghp_testtoken1234567890")
+    with patch("smoke_code.github_client.requests.get") as mock_get, \
+         patch("smoke_code.github_client.requests.patch") as mock_patch:
+        mock_get.return_value.json.return_value = [{"id": 99, "body": f"{SUMMARY_MARKER}\nold"}]
+        mock_get.return_value.raise_for_status = lambda: None
+        mock_patch.return_value.json.return_value = {"id": 99}
+        mock_patch.return_value.raise_for_status = lambda: None
+
+        res = gh.upsert_summary_comment("owner/repo", 1, f"{SUMMARY_MARKER}\nnew")
+        assert res["id"] == 99
+        mock_patch.assert_called_once()

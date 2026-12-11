@@ -1,27 +1,27 @@
 """
-Autonomous test-driven code healing and bug fixing orchestrator.
+Autonomous test-driven code healing, review auto-fixing, and bug fixing orchestrator for Smoke Code.
 """
 
-import os
-import re
 import json
 import logging
-from pathlib import Path
-from typing import Optional, Dict, Any, List
+import os
+import re
+from typing import Any, Dict, List, Optional
 
-from .config import PatchConfig
+from .config import SmokeConfig
 from .git_ops import GitRepo
-from .runner import TestRunner, TestResult
 from .llm import UnifiedLLM
+from .reviewer import ReviewFinding
+from .runner import TestRunner
 
 logger = logging.getLogger(__name__)
 
 
-class PatchPilotAgent:
-    """Agent that diagnoses bugs, modifies code, and self-heals iteratively until tests pass."""
+class SmokeCodeAgent:
+    """Agent that diagnoses bugs, fixes review findings, modifies code, and self-heals until tests pass."""
 
-    def __init__(self, config: Optional[PatchConfig] = None):
-        self.config = config or PatchConfig()
+    def __init__(self, config: Optional[SmokeConfig] = None):
+        self.config = config or SmokeConfig()
         self.config.validate()
 
         self.repo_dir = self.config.target_repo_dir.resolve()
@@ -29,7 +29,7 @@ class PatchPilotAgent:
         self.runner = TestRunner(
             repo_dir=self.repo_dir,
             custom_cmd=self.config.test_command,
-            timeout=self.config.timeout_per_run
+            timeout=self.config.timeout_per_run,
         )
         self.llm = UnifiedLLM(
             provider=self.config.provider,
@@ -45,8 +45,8 @@ class PatchPilotAgent:
     def _collect_repo_files(self) -> List[str]:
         """Lists files in the repository excluding common ignore paths."""
         ignored = {
-            ".git", ".venv", "venv", "node_modules", "__pycache__", 
-            "dist", "build", ".build", "DerivedData", ".swiftpm", "Pods", "Carthage"
+            ".git", ".venv", "venv", "node_modules", "__pycache__",
+            "dist", "build", ".build", "DerivedData", ".swiftpm", "Pods", "Carthage",
         }
         files = []
         for root, dirs, filenames in os.walk(self.repo_dir):
@@ -57,26 +57,111 @@ class PatchPilotAgent:
                     files.append(rel)
         return files[:150]
 
+    def fix_review_findings(
+        self,
+        findings: List[ReviewFinding],
+        on_step=None,
+    ) -> Dict[str, Any]:
+        """
+        Superior-to-CodeRabbit Verified Auto-Fix:
+        Takes review findings, generates fixes, applies them, runs the test suite,
+        and iterates until tests pass.
+        """
+        def log(msg: str):
+            if on_step:
+                on_step(msg)
+
+        actionable = [f for f in findings if f.severity in ("critical", "warning", "suggestion")]
+        if not actionable:
+            return {"success": True, "attempts": 0, "patched_files": [], "message": "No actionable findings to fix."}
+
+        target_files = list(dict.fromkeys(f.file for f in actionable))
+        context_files: Dict[str, str] = {}
+        for tf in target_files:
+            fp = self.repo_dir / tf
+            if fp.is_file():
+                content = fp.read_text(encoding="utf-8", errors="ignore")
+                context_files[tf] = content[:15000]
+
+        findings_summary = "\n".join(
+            f"- [{f.severity.upper()}] {f.file}:{f.line} ({f.title}): {f.body}"
+            + (f"\n  Suggested replacement: {f.suggestion}" if f.suggestion else "")
+            for f in actionable
+        )
+
+        test_cmd = self.runner.detect_test_command()
+        attempt = 0
+        tests_passed = False
+        patched_files: List[str] = []
+        last_test_output = ""
+
+        while attempt < self.config.max_healing_attempts and not tests_passed:
+            attempt += 1
+            log(f"Auto-fix verification attempt {attempt}/{self.config.max_healing_attempts}...")
+            prompt = f"""
+Fix all of the following code review findings cleanly while keeping existing behavior intact:
+{findings_summary}
+
+Current file contents:
+{json.dumps(context_files, indent=2)}
+
+Previous test run result:
+{last_test_output or 'Not yet run.'}
+
+Respond with ONLY a JSON object mapping relative file paths to complete, valid file contents.
+"""
+            raw = self._call_llm(
+                prompt,
+                system_prompt="You are Smoke Code. Fix all flagged bugs and security issues cleanly. Return ONLY valid JSON.",
+            )
+            patch_dict = self._parse_patch_dict(raw)
+            if not patch_dict:
+                log("No fixes generated in this attempt.")
+                break
+
+            for rel_path, new_content in patch_dict.items():
+                target_path = self.repo_dir / rel_path
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                target_path.write_text(new_content, encoding="utf-8")
+                context_files[rel_path] = new_content
+                if rel_path not in patched_files:
+                    patched_files.append(rel_path)
+                log(f"Applied verified fix to: {rel_path}")
+
+            log(f"Running `{test_cmd}` to verify fixes...")
+            test_res = self.runner.run_tests(test_cmd)
+            if test_res.passed:
+                log("✅ Fixes verified — all tests pass!")
+                tests_passed = True
+                break
+            log(f"❌ Tests failed (exit {test_res.exit_code}). Self-healing...")
+            last_test_output = test_res.output_summary
+
+        return {
+            "success": tests_passed,
+            "attempts": attempt,
+            "patched_files": patched_files,
+            "test_command": test_cmd,
+            "test_output": last_test_output,
+        }
+
     def solve_issue(self, issue_text: str, on_step=None) -> Dict[str, Any]:
-        """Orchestrates the entire bug diagnosis, patch application, test healing, and git commit."""
+        """Orchestrates bug diagnosis, patch application, test healing, and git commit."""
         def log(msg: str):
             if on_step:
                 on_step(msg)
             else:
                 print(f"[*] {msg}")
 
-        log(f"Starting Patch Pilot in: {self.repo_dir}")
+        log(f"Starting Smoke Code in: {self.repo_dir}")
         log(f"Issue description: '{issue_text[:80]}...'")
 
-        # 1. Repo inspection
         files = self._collect_repo_files()
         log(f"Scanned repository tree ({len(files)} files discovered).")
 
-        # 2. Detect test runner
         test_cmd = self.runner.detect_test_command()
         log(f"Target test command: `{test_cmd}`")
 
-        # Check initial tests: if already passing, no healing required
         log(f"Executing initial test verification (`{test_cmd}`)...")
         init_res = self.runner.run_tests(test_cmd)
         if init_res.passed:
@@ -94,7 +179,6 @@ class PatchPilotAgent:
         log(f"Initial test failure confirmed (exit code {init_res.exit_code}).")
         last_test_output = init_res.output_summary
 
-        # 3. Create branch if git repo
         branch_name = None
         if self.git.is_git_repo() and self.config.create_branch:
             clean_slug = re.sub(r"[^a-zA-Z0-9_-]", "-", issue_text.lower())[:30].strip("-")
@@ -102,7 +186,6 @@ class PatchPilotAgent:
             self.git.create_and_checkout_branch(branch_name)
             log(f"Created working git branch: {branch_name}")
 
-        # 4. Ask Gemini to locate target file and read its contents
         log("Diagnosing relevant files for the bug...")
         locate_prompt = f"""
 Given the repository file list:
@@ -124,21 +207,18 @@ Return ONLY a JSON list of 1 to 3 relative file paths. Example:
 
         log(f"Identified candidate files: {target_files}")
 
-        # Read contents of candidate files
         context_files = {}
         for tf in target_files:
             fp = self.repo_dir / tf
             if fp.is_file():
                 try:
-                    with open(fp, "r", encoding="utf-8") as f:
-                        c = f.read()
-                        if len(c) > 15000:
-                            c = c[:15000] + "\n...[truncated]..."
-                        context_files[tf] = c
+                    c = fp.read_text(encoding="utf-8")
+                    if len(c) > 15000:
+                        c = c[:15000] + "\n...[truncated]..."
+                    context_files[tf] = c
                 except Exception:
                     pass
 
-        # 5. Iterative Self-Healing Loop
         attempt = 0
         tests_passed = False
         patched_files = []
@@ -172,29 +252,21 @@ Example:
             )
 
             raw_patch = self._call_llm(patch_prompt, system_prompt=system_prompt)
-            try:
-                match = re.search(r"\{.*\}", raw_patch, re.DOTALL)
-                patch_dict = json.loads(match.group(0)) if match else {}
-            except Exception as e:
-                log(f"Failed to parse patch JSON: {e}")
-                patch_dict = {}
+            patch_dict = self._parse_patch_dict(raw_patch)
 
             if not patch_dict:
                 log("No files modified in this attempt.")
                 break
 
-            # Apply patch to disk
             for rel_path, new_content in patch_dict.items():
                 target_path = self.repo_dir / rel_path
                 target_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(target_path, "w", encoding="utf-8") as f:
-                    f.write(new_content)
+                target_path.write_text(new_content, encoding="utf-8")
                 context_files[rel_path] = new_content
                 if rel_path not in patched_files:
                     patched_files.append(rel_path)
                 log(f"Applied patch to: {rel_path}")
 
-            # Run test suite
             log(f"Executing tests (`{test_cmd}`)...")
             test_res = self.runner.run_tests(test_cmd)
 
@@ -206,7 +278,6 @@ Example:
                 log(f"❌ Tests failed (exit code {test_res.exit_code}). Capturing stack trace for self-healing...")
                 last_test_output = test_res.output_summary
 
-        # 6. Commit if tests passed and git repo
         commit_message = ""
         if self.git.is_git_repo():
             status = self.git.get_status()
@@ -226,3 +297,15 @@ Example:
             "diff": diff,
             "test_command": test_cmd,
         }
+
+    @staticmethod
+    def _parse_patch_dict(raw: str) -> Dict[str, str]:
+        try:
+            match = re.search(r"\{.*\}", raw, re.DOTALL)
+            if match:
+                parsed = json.loads(match.group(0))
+                if isinstance(parsed, dict):
+                    return {str(k): str(v) for k, v in parsed.items() if isinstance(v, str)}
+        except Exception:
+            pass
+        return {}

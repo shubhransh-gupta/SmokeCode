@@ -1,12 +1,11 @@
 """
-Unified multi-provider LLM interface for Patch Pilot supporting Gemini, Claude, GPT, DeepSeek, Nemotron, and Ollama.
+Unified multi-provider LLM interface for Smoke Code supporting Gemini, Claude, GPT, DeepSeek, Nemotron, and Ollama.
 """
 
 import os
-import json
 import time
 import logging
-from typing import Optional, Dict, Any, List
+from typing import Optional
 import requests
 
 logger = logging.getLogger(__name__)
@@ -53,9 +52,8 @@ class UnifiedLLM:
         if "nemotron" in m or "nvidia" in m:
             return "nvidia", model
 
-        # Check environment variable presence
         if os.getenv("GEMINI_API_KEY"):
-            return "gemini", model or "gemini-3-flash-preview"
+            return "gemini", model or "gemini-2.5-flash"
         if os.getenv("OPENAI_API_KEY"):
             return "openai", model or "gpt-4o"
         if os.getenv("ANTHROPIC_API_KEY"):
@@ -65,7 +63,7 @@ class UnifiedLLM:
         if os.getenv("DEEPSEEK_API_KEY"):
             return "deepseek", model or "deepseek-chat"
 
-        return "gemini", model or "gemini-3-flash-preview"
+        return "gemini", model or "gemini-2.5-flash"
 
     def _default_model_for_provider(self, provider: str) -> str:
         defaults = {
@@ -119,7 +117,7 @@ class UnifiedLLM:
         request_timeout = max(self.timeout, 90)
         last_error = None
         for m in unique_models:
-            for retry in range(2):
+            for _ in range(2):
                 try:
                     url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={self.api_key}"
                     contents = []

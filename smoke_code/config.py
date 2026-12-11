@@ -1,16 +1,21 @@
 """
-Configuration for Patch Pilot agent supporting multiple LLM providers.
+Configuration for Smoke Code agent and reviewer supporting multiple LLM providers.
 """
 
 import os
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Optional, List
+from typing import Optional
 
 
 def load_env():
     """Load nearby .env file if available."""
-    for p in [Path.cwd() / ".env", Path.cwd() / ".env.local", Path.home() / ".config" / "patch-pilot" / ".env"]:
+    for p in [
+        Path.cwd() / ".env",
+        Path.cwd() / ".env.local",
+        Path.home() / ".config" / "smoke-code" / ".env",
+        Path.home() / ".config" / "patch-pilot" / ".env",
+    ]:
         if p.is_file():
             try:
                 with open(p, "r", encoding="utf-8") as f:
@@ -30,7 +35,7 @@ load_env()
 
 
 @dataclass
-class PatchConfig:
+class SmokeConfig:
     provider: Optional[str] = None
     model: Optional[str] = None
     api_key: Optional[str] = None
@@ -40,7 +45,8 @@ class PatchConfig:
     timeout_per_run: int = 45
     target_repo_dir: Path = field(default_factory=Path.cwd)
     create_branch: bool = True
-    branch_prefix: str = "fix/patch-pilot"
+    branch_prefix: str = "fix/smoke-code"
+    deep_review: bool = False
 
     def validate(self):
         available_keys = [
@@ -64,3 +70,7 @@ class PatchConfig:
                 "  • export NVIDIA_API_KEY='...'\n"
                 "Or pass --api-key / --base-url."
             )
+
+
+# Backward compatibility alias
+PatchConfig = SmokeConfig

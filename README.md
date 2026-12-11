@@ -1,183 +1,142 @@
-# 🤖 Patch Pilot
-
-[![Documentation](https://img.shields.io/badge/Documentation-Apple%20HIG%20Style-blue?style=for-the-badge&logo=vercel)](https://agent-docs-coral.vercel.app#patch-pilot)
-[![GitHub Stars](https://img.shields.io/github/stars/shubhransh-gupta/patch-pilot?style=for-the-badge&color=30d158)](https://github.com/shubhransh-gupta/patch-pilot/stargazers)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
-
-> **📖 Live Documentation & Interactive FAQs:** [https://agent-docs-coral.vercel.app#patch-pilot](https://agent-docs-coral.vercel.app#patch-pilot)
-
 <p align="center">
-  <img src="assets/demo.svg" alt="Patch Pilot Live Terminal Demo" width="100%" />
+  <img src="assets/smoke-code-icon.png" alt="Smoke Code Icon" width="160" />
 </p>
 
-An autonomous test-driven code healing and bug patching agent with **universal model support**.
+<h1 align="center">🥷💨 Smoke Code</h1>
 
-Patch Pilot inspects your local repository, analyzes bug descriptions, pinpoints root-cause files, iteratively applies patches, executes your test suite, and feeds back error stack traces until tests pass and changes are committed cleanly to Git.
+<p align="center">
+  <strong>Next-Gen AI Code Reviewer, Blast-Radius Analyzer & Autonomous Self-Healing Agent</strong><br/>
+  <em>Everything CodeRabbit does — plus verified auto-fixes, cross-file blast-radius analysis, and runnable unit test generation.</em>
+</p>
+
+<p align="center">
+  <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge" alt="License: MIT" /></a>
+  <a href="https://github.com/shubhransh-gupta/patch-pilot"><img src="https://img.shields.io/badge/CLI-smoke--code-00f5d4?style=for-the-badge" alt="Smoke Code CLI" /></a>
+</p>
+
+---
+
+## 🔥 Why Smoke Code > CodeRabbit
+
+CodeRabbit stops at **comments**. **Smoke Code** reviews your PRs with the same rich walkthroughs and inline suggestions — and then goes a step further by **verifying fixes against your real test suite**:
+
+| Capability | CodeRabbit | Smoke Code |
+| :--- | :---: | :---: |
+| **PR Walkthrough & File-by-File Table** | ✅ | ✅ |
+| **Mermaid Sequence / Flow Diagrams** | ✅ | ✅ |
+| **Inline Comments + One-Click ```` ```suggestion ```` Blocks** | ✅ | ✅ |
+| **`.smokecode.yaml` (and `.coderabbit.yaml`) Repo Config** | ✅ | ✅ |
+| **Interactive PR Commands (`/smoke review`, `/smoke explain`, `/smoke learn`)** | ✅ | ✅ |
+| **Incremental Review Deduplication** | ✅ | ✅ |
+| **Deterministic AST & Secret Leak Pre-Scan** | Partial | ✅ |
+| **Cross-File Blast Radius & Downstream Caller Analysis** | ❌ | ✅ |
+| **Multi-Perspective Deep Review (`--deep`: Security + Perf passes)** | ❌ | ✅ |
+| **Line-Number Verification Guardrail (Zero Hallucinated Lines)** | ❌ | ✅ |
+| **Verified Auto-Fix (`smoke-code review --fix` / `heal`)** | ❌ | ✅ |
+| **Runnable Unit Test Generation & Execution (`smoke-code test-gen`)** | ❌ | ✅ |
+| **100% BYOK & Local Ollama Support (Open Source)** | ❌ | ✅ |
+
+---
 
 ## 🌐 Universal Model Support (Bring Your Own Key)
 
-Patch Pilot works with all major AI providers or entirely local setups:
-
 | Provider | Supported Models | Environment Variable |
 | :--- | :--- | :--- |
+| **Google Gemini** | `gemini-2.5-flash`, `gemini-2.5-pro` | `export GEMINI_API_KEY="..."` |
 | **Anthropic Claude** | `claude-3-5-sonnet-20241022`, `claude-3-7-sonnet` | `export ANTHROPIC_API_KEY="..."` |
 | **OpenAI** | `gpt-4o`, `gpt-4o-mini`, `o1`, `o3-mini` | `export OPENAI_API_KEY="..."` |
-| **Google Gemini** | `gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-1.5-pro` | `export GEMINI_API_KEY="..."` |
 | **DeepSeek** | `deepseek-chat`, `deepseek-reasoner` | `export DEEPSEEK_API_KEY="..."` |
 | **NVIDIA Nemotron** | `nvidia/nemotron-4-340b-instruct` | `export NVIDIA_API_KEY="..."` |
-| **OpenRouter** | 200+ models across all frontier labs | `export OPENROUTER_API_KEY="..."` |
-| **Local / Self-Hosted** | Ollama (`qwen2.5-coder`, `llama3.2`, `deepseek-r1`), vLLM | `--base-url http://localhost:11434/v1` |
+| **OpenRouter** | 200+ models across all labs | `export OPENROUTER_API_KEY="..."` |
+| **Local / Self-Hosted** | Ollama (`qwen2.5-coder`, `llama3.2`), vLLM | `--base-url http://localhost:11434/v1` |
 
-## 🌟 Key Capabilities
-
-- **Multi-Model Intelligence**: Fix code using Claude 3.5 Sonnet, GPT-4o, Gemini 2.5, DeepSeek-Coder, or local Ollama.
-- **Automatic Test Runner Detection**: Supports `swift test` (SPM), `xcodebuild` (iOS/macOS), `fastlane test`, `pytest`, `unittest`, `npm test`, `cargo test`, and `go test` with zero configuration.
-- **Iterative Self-Healing Loop**: If a patch fails the test suite, Patch Pilot captures the exact error tracebacks and re-prompts the model to refine the fix.
-- **Git Branch & Commit Automation**: Automatically isolates changes in a dedicated Git feature branch and writes conventional commit messages upon test verification.
+---
 
 ## 🚀 Quick Start
 
-### 1. Installation
-
-Install directly from PyPI:
-
+### 1. Install
 ```bash
-pip install patch-pilot-ai
-```
-
-Or install from source:
-
-```bash
-git clone https://github.com/shubhransh-gupta/patch-pilot.git
-cd patch-pilot
 pip install -e .
 ```
 
-## 🔄 How to Use in Any Other Project (GitHub Action CI/CD)
+### 2. Initialize Repo Config
+```bash
+smoke-code init
+```
+Creates `.smokecode.yaml` (also supports existing `.coderabbit.yaml` files!).
 
-You can drop **Patch Pilot** directly into **any repository's CI pipeline** to automatically diagnose failing tests and self-heal your code.
+### 3. Local Pre-Push AI Review (with Verified Auto-Fix!)
+```bash
+# Review uncommitted or branch changes
+smoke-code review --base main
 
-Available on the **GitHub Marketplace**: [`shubhransh-gupta/patch-pilot@v1`](https://github.com/shubhransh-gupta/patch-pilot)
+# Deep multi-perspective review (Security + Performance + Correctness)
+smoke-code review --base main --deep
 
-### 1. Configure Your AI Provider Secret
-In your target repository:
-1. Navigate to **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
-2. Name the secret `GEMINI_API_KEY` (or `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`) and paste your API key.
+# Review AND auto-fix findings, then run tests to verify!
+smoke-code review --base main --fix
+```
 
-### 2. Create the Workflow File
-Add a new workflow file at `.github/workflows/self-heal-ci.yml`:
+### 4. Generate & Verify Unit Tests for Changed Code
+```bash
+smoke-code test-gen --base main
+```
+
+### 5. Autonomous Test-Driven Bug Healing
+```bash
+smoke-code heal "Fix failing authentication token refresh in auth.py"
+```
+
+---
+
+## 🤖 GitHub Actions PR Reviewer Setup
+
+Add `.github/workflows/smoke-code-review.yml` to any repository:
 
 ```yaml
-name: Patch Pilot Self-Healing CI
+name: Smoke Code AI PR Review
 
 on:
-  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened]
   issue_comment:
     types: [created]
 
 jobs:
-  heal:
-    # Triggers manually or when a PR comment contains '/heal'
-    if: contains(github.event.comment.body, '/heal') || github.event_name == 'workflow_dispatch'
+  smoke-code-review:
+    if: |
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && (contains(github.event.comment.body, '/smoke') || contains(github.event.comment.body, '@smoke-code')))
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
+      issues: write
 
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Run Patch Pilot Self-Healing
-        uses: shubhransh-gupta/patch-pilot@v1
+      - uses: shubhransh-gupta/patch-pilot@v2
         with:
+          mode: 'pr'
           api-key: ${{ secrets.GEMINI_API_KEY }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           provider: 'gemini'
-          issue: 'Fix failing unit tests in test suite'
-          max-attempts: '4'
+          deep: 'true'
 ```
 
-### Action Inputs Reference
+### Interactive PR Commands
+Comment on any Pull Request:
+- `/smoke review` — Re-run full PR walkthrough & inline review
+- `/smoke explain <question>` — Ask Smoke Code about the PR or a specific change
+- `/smoke test` — Generate unit tests for the PR diff and verify them
+- `/smoke learn <rule>` — Persist a team preference into `.smokecode/learnings.json`
 
-| Input | Required | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `api-key` | **Yes** | &mdash; | AI provider API key (pass via `${{ secrets.GEMINI_API_KEY }}`) |
-| `provider` | No | `gemini` | `gemini`, `anthropic`, `openai`, `deepseek` |
-| `model` | No | Auto | Specific model override (e.g. `gemini-3-flash-preview`, `claude-3-5-sonnet`) |
-| `issue` | No | Auto | Bug description or instruction to heal |
-| `test-command` | No | Auto | Custom test command override (e.g. `pytest tests/test_core.py`) |
-| `max-attempts` | No | `4` | Maximum healing iterations before stopping |
+---
 
-### 2. Set Your Preferred API Key
-
-Choose any provider:
+## 🧪 Running Tests
 ```bash
-# Option A: Anthropic Claude (Great for complex reasoning)
-export ANTHROPIC_API_KEY="sk-ant-..."
-
-# Option B: OpenAI
-export OPENAI_API_KEY="sk-proj-..."
-
-# Option C: Google Gemini
-export GEMINI_API_KEY="AIzaSy..."
-
-# Option D: DeepSeek
-export DEEPSEEK_API_KEY="sk-..."
+pytest
 ```
-
-### 3. Run Patch Pilot Inside Any Repo
-
-```bash
-cd my-project/
-
-# Auto-detects provider from your exported environment variable
-patch-pilot "Fix KeyError when parsing optional config headers in client.py"
-
-# Or explicitly choose provider and model
-patch-pilot "Fix race condition in token refresher" --provider anthropic --model claude-3-5-sonnet-20241022
-
-# Or run with local Ollama
-patch-pilot "Fix off-by-one error in pagination" --base-url http://localhost:11434/v1 --model qwen2.5-coder
-```
-
-## ⚙️ Options
-
-```bash
-patch-pilot [ISSUE] [OPTIONS]
-
-Options:
-  --provider, -p TEXT     LLM provider: gemini, openai, anthropic, deepseek, nvidia, ollama, openrouter
-  --model, -m TEXT        Specific model identifier
-  --base-url TEXT         Custom API base URL (for Ollama, vLLM, etc.)
-  --repo, -r PATH         Path to local repository (default: .)
-  --test-cmd, -t TEXT     Custom test command (e.g. 'pytest tests/test_auth.py')
-  --max-attempts INT      Max self-healing iterations (default: 4)
-  --api-key, -k TEXT      Explicit API key override
-  --no-branch             Skip automatic git branch creation
-```
-
-## 📦 Project Structure
-
-```
-patch-pilot/
-├── patch_pilot/
-│   ├── agent.py       # Core self-healing loop and diagnosis orchestrator
-│   ├── llm.py         # Universal multi-provider LLM interface (Claude/GPT/Gemini/Ollama)
-│   ├── runner.py      # Subprocess test executor and framework detector
-│   ├── git_ops.py     # Git branch and commit wrapper
-│   ├── config.py      # Configuration and model settings
-│   └── cli.py         # Rich terminal interface
-└── pyproject.toml     # Packaging and entry points
-```
-
-## 🌟 Support Open Source & Community Recognition
-
-If **Patch Pilot** helped you heal broken tests or saved your team debugging time:
-- ⭐ **Star this repository** to help other developers find it.
-- 🚀 **[Nominate the author for the GitHub Stars Program](https://stars.github.com/nominate)** — your nomination takes 60 seconds and directly powers ongoing open-source tooling.
-
-## 📄 License
-
-MIT License. Copyright (c) 2026 Shubhransh Gupta.

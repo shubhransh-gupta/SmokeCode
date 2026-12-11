@@ -1,24 +1,36 @@
-name: 'Patch Pilot Autonomous SWE Agent'
-description: 'Automatically diagnose failing CI tests, generate code patches, and self-heal your repo using AI.'
+name: 'Smoke Code AI Reviewer & Self-Healing Agent'
+description: 'CodeRabbit-grade AI PR reviews (walkthroughs, Mermaid diagrams, inline suggestions) + blast-radius analysis & autonomous test-verified self-healing.'
 author: 'Shubhransh Gupta'
 branding:
-  icon: 'git-pull-request'
-  color: 'green'
+  icon: 'zap'
+  color: 'purple'
 
 inputs:
+  mode:
+    description: 'Execution mode: pr (PR review + /smoke commands), review (local diff), heal (self-heal failing tests), test-gen (auto-generate tests)'
+    required: false
+    default: 'pr'
   api-key:
     description: 'API key for the selected AI provider (Gemini, Claude, OpenAI, DeepSeek, etc.)'
     required: true
+  github-token:
+    description: 'GitHub token for posting PR walkthroughs and inline review comments'
+    required: false
+    default: ${{ github.token }}
   provider:
     description: 'AI provider: gemini, anthropic, openai, deepseek, or ollama'
     required: false
     default: 'gemini'
   model:
-    description: 'Specific model string (e.g. claude-3-5-sonnet-20241022, gpt-4o, gemini-2.5-flash)'
+    description: 'Specific model string (e.g. gemini-2.5-flash, claude-3-5-sonnet-20241022, gpt-4o)'
     required: false
     default: ''
+  deep:
+    description: 'Enable multi-perspective deep security & performance review (true/false)'
+    required: false
+    default: 'false'
   issue:
-    description: 'Issue or bug description to resolve'
+    description: 'Issue or bug description to resolve (used in heal mode)'
     required: false
     default: 'Diagnose and fix failing automated test suite'
   test-command:
@@ -32,8 +44,8 @@ inputs:
 
 outputs:
   branch:
-    description: 'Name of the git branch created with the fix'
-    value: ${{ steps.run-patch-pilot.outputs.branch }}
+    description: 'Name of the git branch created with the fix (heal mode)'
+    value: ${{ steps.run-smoke-code.outputs.branch }}
 
 runs:
   using: 'composite'
@@ -43,7 +55,7 @@ runs:
       with:
         python-version: '3.11'
 
-    - name: Install Patch Pilot
+    - name: Install Smoke Code
       shell: bash
       run: |
         python -m pip install --upgrade pip
@@ -58,30 +70,43 @@ runs:
     - name: Configure Git Identity
       shell: bash
       run: |
-        git config --global user.name "Patch Pilot Bot"
-        git config --global user.email "bot@patchpilot.ai"
+        git config --global user.name "Smoke Code Bot"
+        git config --global user.email "bot@smokecode.ai"
 
-    - name: Run Patch Pilot Self-Healing
-      id: run-patch-pilot
+    - name: Run Smoke Code
+      id: run-smoke-code
       shell: bash
       env:
         GEMINI_API_KEY: ${{ inputs.api-key }}
         ANTHROPIC_API_KEY: ${{ inputs.api-key }}
         OPENAI_API_KEY: ${{ inputs.api-key }}
         DEEPSEEK_API_KEY: ${{ inputs.api-key }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
-        ARGS="\"${{ inputs.issue }}\""
+        MODE="${{ inputs.mode }}"
+        EXTRA=""
         if [ -n "${{ inputs.provider }}" ]; then
-          ARGS="$ARGS --provider ${{ inputs.provider }}"
+          EXTRA="$EXTRA --provider ${{ inputs.provider }}"
         fi
         if [ -n "${{ inputs.model }}" ]; then
-          ARGS="$ARGS --model ${{ inputs.model }}"
+          EXTRA="$EXTRA --model ${{ inputs.model }}"
         fi
-        if [ -n "${{ inputs.test-command }}" ]; then
-          ARGS="$ARGS --test-cmd \"${{ inputs.test-command }}\""
+        if [ "${{ inputs.deep }}" = "true" ]; then
+          EXTRA="$EXTRA --deep"
         fi
-        if [ -n "${{ inputs.max-attempts }}" ]; then
-          ARGS="$ARGS --max-attempts ${{ inputs.max-attempts }}"
+
+        if [ "$MODE" = "pr" ]; then
+          eval smoke-code pr $EXTRA
+        elif [ "$MODE" = "review" ]; then
+          eval smoke-code review $EXTRA
+        elif [ "$MODE" = "test-gen" ]; then
+          eval smoke-code test-gen $EXTRA
+        else
+          if [ -n "${{ inputs.test-command }}" ]; then
+            EXTRA="$EXTRA --test-cmd \"${{ inputs.test-command }}\""
+          fi
+          if [ -n "${{ inputs.max-attempts }}" ]; then
+            EXTRA="$EXTRA --max-attempts ${{ inputs.max-attempts }}"
+          fi
+          eval smoke-code heal "\"${{ inputs.issue }}\"" $EXTRA
         fi
-        
-        eval patch-pilot $ARGS
